@@ -1,6 +1,7 @@
 """Document-first DPR revision engine. No third-party runtime dependencies."""
 import copy
 import difflib
+import hashlib
 import json
 import os
 import re
@@ -275,6 +276,7 @@ def requested_placement(prompt, sections):
 
 def commit_move(task, job):
     with LOCK, connect() as db:
+        require_consensus(task, job)
         current = paper()
         sections = list(current["sections"])
         if [s["id"] for s in sections] != task["base_order"]:
@@ -377,6 +379,7 @@ def validate_title(title):
 def commit_title(task, job):
     validate_title(task["title"])
     with LOCK, connect() as db:
+        require_consensus(task, job)
         current = paper()
         if current["title"] != task["base_title"] and current["title"] != task["title"].strip():
             task.update(status="blocked", reason="The title changed after this request started. Request the title change again.")
@@ -478,8 +481,39 @@ def apply_proposal(version, proposal, prompt):
     return next_version
 
 
+def proposal_fingerprint(task, job):
+    candidate = {key: task.get(key) for key in (
+        "proposal", "reviewed_version", "instruction", "operation", "section_id",
+        "heading", "new_section", "placement", "anchor_id", "title")}
+    candidate.update(panel=job.get("panel"), objective=job.get("objective"), selection=job.get("selection"))
+    return hashlib.sha256(json.dumps(candidate, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def unanimous(task, job):
+    consensus = task.get("consensus") or {}
+    panel = job.get("panel", [])
+    votes = consensus.get("votes", [])
+    ids = {p["id"] for p in panel}
+    return (len(ids) >= 2 and len(votes) == len(ids)
+            and {v.get("participant") for v in votes} == ids
+            and consensus.get("fingerprint") == proposal_fingerprint(task, job)
+            and all(v.get("approve") is True and v.get("objections") == []
+                    and isinstance(v.get("rationale"), str) and v["rationale"].strip() for v in votes))
+
+
+def require_consensus(task, job):
+    # Historical legacy runs are retained for audit; the API no longer executes them.
+    if job.get("schema") != 2:
+        return
+    if task.get("reviewed_version") != paper()["id"]:
+        raise ValueError("Document changed; request a fresh revision before approval")
+    if not unanimous(task, job):
+        raise ValueError("Every panel member must explicitly approve the latest proposal before it can be saved")
+
+
 def commit(task, job):
     with LOCK, connect() as db:
+        require_consensus(task, job)
         current = paper()
         section = next((s for s in current["sections"] if s["id"] == task["section_id"]), None)
         if section != task.get("base_section", section):

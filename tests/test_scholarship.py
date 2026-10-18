@@ -47,7 +47,7 @@ class ScholarshipTests(unittest.TestCase):
         if "unsupported_claims:[string]" in system:
             return {"unsupported_claims": [], "objections": [], "rationale": "Prospective prose, not an empirical assertion"}
         if "Independently review" in system:
-            return {"objections": [], "rationale": "Reviewed wording"}
+            return {"approve": True, "objections": [], "rationale": "Reviewed wording"}
         if "summary:string" in system:
             return {"summary": "Compare alternatives; evidence is incomplete.", "disagreements": ["Alternative interpretation"], "missing_evidence": ["Measurements needed"], "choices": ["Supply data"]}
         if "Review this passage" in system:
@@ -156,7 +156,7 @@ class ScholarshipTests(unittest.TestCase):
         s.execute(job["id"])
         result = s.get(job["id"])
         self.assertEqual(result["tasks"][0]["status"], "awaiting_approval")
-        self.assertEqual(result["calls"], 39)
+        self.assertEqual(result["calls"], 40)
         self.assertNotIn("audit", result["tasks"][0])
         s.decide(job["id"], result["tasks"][0]["id"], "approve")
         self.assertEqual(s.get(job["id"])["status"], "completed")
@@ -226,10 +226,13 @@ class ScholarshipTests(unittest.TestCase):
         self.assertEqual(list(core.DB.parent.glob("*.backup-*")), backups)
         self.assertEqual(core.paper()["id"], self.version["id"])
 
-    def test_direct_move_does_not_call_models(self):
+    def test_direct_move_requires_every_participant_approval(self):
         job = s.create("Move Methods before Introduction", "auto")
         s.execute(job["id"])
-        self.assertEqual(self.calls, [])
+        self.assertEqual(len(self.calls), 3)
+        task = s.get(job["id"])["tasks"][0]
+        self.assertEqual(core.paper()["id"], self.version["id"])
+        s.decide(job["id"], task["id"], "approve")
         self.assertEqual(core.paper()["sections"][0]["heading"], "Methods")
 
     def test_invalid_proposal_cannot_be_approved(self):

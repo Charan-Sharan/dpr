@@ -1,20 +1,33 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { FileText, Plus, Undo2, Download, ArrowUpRight, RotateCcw } from 'lucide-react'
+import { FileText, Plus, Undo2, Download, ArrowUpRight } from 'lucide-react'
 import { Button } from './components/ui/button'
 import { Textarea } from './components/ui/input'
 import { Document } from './components/Document'
+import { Chat } from './components/Chat'
 import { LegacyActivity } from './components/Activity'
 import { Scholarship } from './components/Scholarship'
 import { Forms, type Modal } from './components/Forms'
 import { useWorkspace } from './hooks/useWorkspace'
+import { useUserDialog } from './hooks/useUserDialog'
 import { api } from './lib/api'
 import { markdownSelection } from './lib/selection'
 import type { Selection, Snapshot, Source } from './types'
 
 export function App() {
+  const [view, setView] = useState<'chat' | 'paper'>(() => {
+    try {
+      return localStorage.getItem('dpr-interface') === 'paper' ? 'paper' : 'chat'
+    } catch {
+      return 'chat'
+    }
+  })
+  const viewRef = useRef(view)
+  viewRef.current = view
+  const [contextSession, setContextSession] = useState<string | null>(null)
   const [project, setProject] = useState(
     () => new URLSearchParams(location.search).get('project') || 'default',
   )
+  const { requestInput, dialog } = useUserDialog(project)
   const promptRef = useRef<HTMLTextAreaElement>(null)
   const modeRef = useRef<HTMLSelectElement>(null)
   const drafts = useRef(new Map<string, string>())
@@ -39,10 +52,11 @@ export function App() {
     (id: string) => {
       if (busyRef.current) return
       if (promptRef.current) {
-        drafts.current.set(project, promptRef.current.value)
-        promptRef.current.value = drafts.current.get(id) || ''
+        drafts.current.set(`${project}:${viewRef.current}`, promptRef.current.value)
+        promptRef.current.value = drafts.current.get(`${id}:${viewRef.current}`) || ''
       }
       setSelection(null)
+      setContextSession(null)
       setModal(null)
       setProject(id)
       history.replaceState(null, '', '?project=' + encodeURIComponent(id))
@@ -125,8 +139,9 @@ export function App() {
   function addReference(source: Source) {
     const prompt = promptRef.current!
     const marker = `Source: “${source.title}”`
-    if (!references.current.has(project)) references.current.set(project, new Map())
-    references.current.get(project)!.set(source.id, marker)
+    const draftKey = `${project}:${view}`
+    if (!references.current.has(draftKey)) references.current.set(draftKey, new Map())
+    references.current.get(draftKey)!.set(source.id, marker)
     if (!prompt.value.includes(marker)) {
       const before = prompt.value.slice(0, prompt.selectionStart),
         after = prompt.value.slice(prompt.selectionEnd)
@@ -156,14 +171,17 @@ export function App() {
       await api('/api/run', project, {
         prompt,
         allow_all: allowAll,
-        selection,
-        source_ids: [...(references.current.get(project) || new Map<string, string>())]
+        interface: view,
+        context_session_id: contextSession,
+        selection: view === 'paper' ? selection : null,
+        source_ids: [...(references.current.get(`${project}:${view}`) || new Map<string, string>())]
           .filter(([, marker]) => prompt.includes(marker))
           .map(([id]) => id),
-        mode: modeRef.current?.value || 'auto',
+        mode: view === 'chat' ? 'discuss' : modeRef.current?.value || 'revise',
       })
       promptRef.current!.value = ''
-      references.current.delete(project)
+      references.current.delete(`${project}:${view}`)
+      setContextSession(null)
       setSelection(null)
       await refresh()
     } catch (error) {
@@ -173,11 +191,26 @@ export function App() {
       setBusy(false)
     }
   }
-  const enabled = !!state?.project.dpr_enabled
+  function switchView(next: 'chat' | 'paper') {
+    if (next === view) return
+    if (promptRef.current) {
+      drafts.current.set(`${project}:${view}`, promptRef.current.value)
+      promptRef.current.value = drafts.current.get(`${project}:${next}`) || ''
+    }
+    setSelection(null)
+    setView(next)
+    try {
+      localStorage.setItem('dpr-interface', next)
+    } catch {
+      /* Retain for this visit. */
+    }
+  }
+  const enabled = true
   const active = state?.jobs.some((job) => ['queued', 'running'].includes(job.status))
   const exportQuery = '?project=' + encodeURIComponent(project)
   return (
     <>
+      {dialog}
       <header>
         <div className="brand">
           <span className="mark">D</span>
@@ -249,16 +282,24 @@ export function App() {
                 .join(' · ')
             : 'Checking provider configuration…'}
         </span>
-        <label className="scholarship-switch">
-          <input
-            id="scholarshipEnabled"
-            type="checkbox"
-            checked={enabled}
-            disabled={!state || busy}
-            onChange={(event) => void mutate('/api/scholarship', { enabled: event.target.checked })}
-          />{' '}
-          Enable DPR scholarship
-        </label>
+        <div className="interface-switch" role="group" aria-label="Workspace interface">
+          <Button
+            variant={view === 'chat' ? 'default' : 'secondary'}
+            aria-pressed={view === 'chat'}
+            disabled={busy}
+            onClick={() => switchView('chat')}
+          >
+            Chat
+          </Button>
+          <Button
+            variant={view === 'paper' ? 'default' : 'secondary'}
+            aria-pressed={view === 'paper'}
+            disabled={busy}
+            onClick={() => switchView('paper')}
+          >
+            Paper
+          </Button>
+        </div>
       </div>
       <main>
         <aside className={`outline ${outlineOpen ? 'mobile-open' : ''}`}>
@@ -312,8 +353,8 @@ export function App() {
             you make a request.
           </p>
           <p className="hint">
-            Scholarship is opt-in: discussion, reasoning memory, and approval before generated prose
-            is saved.
+            Chat and Paper share this project's conversations, sources, and working memory. Every
+            agent must approve generated changes before they can be saved.
           </p>
         </aside>
         <section className="center">
@@ -326,7 +367,24 @@ export function App() {
           >
             {outlineOpen ? 'Hide' : 'Show'} outline & sources
           </Button>
-          <div className="paper-scroll">
+          {view === 'chat' && state && (
+            <Chat
+              key={project}
+              sessions={state.scholarship.sessions}
+              write={(job) => {
+                switchView('paper')
+                if (modeRef.current) modeRef.current.value = 'revise'
+                setContextSession(job.id)
+                if (promptRef.current) {
+                  const existing = promptRef.current.value.trim()
+                  promptRef.current.value = `${existing ? existing + '\n\n' : ''}Using our discussion about “${job.prompt.slice(0, 1000)}”, draft a paper section. Preserve unresolved questions and do not invent findings.`
+                  promptRef.current.focus()
+                }
+              }}
+            />
+          )}
+          {view === 'chat' && !state && <p className="empty-state">Loading your conversations…</p>}
+          <div className="paper-scroll" hidden={view !== 'paper'}>
             <div className="paper-head">
               <span id="documentStatus">
                 {state
@@ -349,9 +407,16 @@ export function App() {
                   size="sm"
                   id="editTitle"
                   disabled={!state}
-                  onClick={() => {
-                    const title = window.prompt('Paper title', state?.paper.title)
-                    if (title?.trim()) void mutate('/api/title', { title })
+                  onClick={async () => {
+                    const title = await requestInput({
+                      title: 'Edit paper title',
+                      description: 'Update the title of your document.',
+                      label: 'Paper title',
+                      defaultValue: state?.paper.title,
+                      maxLength: 200,
+                      confirmLabel: 'Save title',
+                    })
+                    if (title !== null) await mutate('/api/title', { title })
                   }}
                 >
                   Edit title
@@ -372,11 +437,22 @@ export function App() {
             )}
           </div>
           <div className="composer">
-            <label className="request-mode" hidden={!enabled}>
-              Mode{' '}
-              <select id="requestMode" ref={modeRef} defaultValue="auto">
-                <option value="auto">Auto</option>
-                <option value="discuss">Discuss</option>
+            <p className="hint shared-context">
+              Shared project context · {state?.scholarship.sessions.length || 0} sessions ·{' '}
+              {state?.scholarship.memory.length || 0} working notes. Recent discussion is included
+              automatically.
+            </p>
+            {contextSession && (
+              <p className="hint">
+                Selected discussion will be prioritized.{' '}
+                <Button variant="ghost" size="sm" onClick={() => setContextSession(null)}>
+                  Clear discussion reference
+                </Button>
+              </p>
+            )}
+            <label className="request-mode" hidden={view !== 'paper'}>
+              Paper action{' '}
+              <select id="requestMode" ref={modeRef} defaultValue="revise">
                 <option value="revise">Revise</option>
                 <option value="review">Review whole paper</option>
               </select>
@@ -392,12 +468,18 @@ export function App() {
                 Clear selection
               </Button>
             </div>
-            <label htmlFor="prompt">Ask a question or describe a revision</label>
+            <label htmlFor="prompt">
+              {view === 'chat' ? 'Brainstorm with the agents' : 'Describe what to write or revise'}
+            </label>
             <Textarea
               id="prompt"
               ref={promptRef}
               rows={3}
-              placeholder="Ask a research question, describe a revision, or select a passage to rephrase…"
+              placeholder={
+                view === 'chat'
+                  ? 'Explore a research idea, compare approaches, or ask a follow-up…'
+                  : 'Use our discussion to draft a section, or select a passage to revise…'
+              }
               onKeyDown={(event) => {
                 if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
                   event.preventDefault()
@@ -407,9 +489,11 @@ export function App() {
             />
             <div className="compose-foot">
               <span>
-                {allowAll
-                  ? 'Valid proposed text saves automatically.'
-                  : 'Proposed text waits for your Allow decision.'}
+                {view === 'chat'
+                  ? 'Discussion is saved here; writing happens in Paper mode.'
+                  : allowAll
+                    ? 'Saves automatically only after every agent approves.'
+                    : 'Every agent must agree, then you can Allow the change.'}
               </span>
               <Button id="run" disabled={!state || active || busy} onClick={() => void run()}>
                 {active ? (
@@ -459,7 +543,7 @@ export function App() {
               }}
             />
             <span>
-              Allow all <small> · applies to new requests</small>
+              Auto-save agreed proposals <small> · new requests</small>
             </span>
           </label>
           <div id="notice" role="status">
@@ -500,7 +584,6 @@ export function App() {
                 .sort((a, b) => b.number - a.number)
                 .slice(0, 20)
                 .map((version) => {
-                  const current = version.id === state.paper.id
                   return (
                     <div className="version-row" key={version.id}>
                       <Button
@@ -515,6 +598,7 @@ export function App() {
                             if (activeProject.current === project)
                               setModal({
                                 kind: 'detail',
+                                version: { id: item.id, number: item.number },
                                 text:
                                   'Version ' +
                                   item.number +
@@ -537,33 +621,6 @@ export function App() {
                       >
                         v{version.number} · {version.prompt}
                       </Button>
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        className="version-restore"
-                        disabled={current || busy}
-                        title={
-                          current
-                            ? 'This is the current version'
-                            : `Restore version ${version.number}`
-                        }
-                        aria-label={
-                          current
-                            ? `Version ${version.number} is current`
-                            : `Restore version ${version.number}`
-                        }
-                        onClick={() => {
-                          if (
-                            window.confirm(
-                              `Restore version ${version.number}? This creates a new version and keeps the full history.`,
-                            )
-                          )
-                            void mutate('/api/restore', { version_id: version.id })
-                        }}
-                      >
-                        <RotateCcw />
-                        Restore
-                      </Button>
                     </div>
                   )
                 })}
@@ -574,6 +631,8 @@ export function App() {
         <Forms
           key={project + modal.kind}
           modal={modal}
+          currentVersionId={state?.paper.id}
+          restoreDisabled={busy}
           project={project}
           close={() => setModal(null)}
           refresh={refresh}

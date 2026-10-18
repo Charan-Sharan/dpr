@@ -45,6 +45,19 @@ export interface Task {
   proposal?: { text: string; claims?: Claim[] }
   review?: { rationale: string }
   audit?: { rationale: string }
+  approval_ready?: boolean
+  consensus?: {
+    fingerprint: string
+    round: number
+    unanimous: boolean
+    votes: {
+      participant: string
+      perspective: string
+      approve: boolean
+      objections: string[]
+      rationale: string
+    }[]
+  }
 }
 export interface Activity {
   id: string

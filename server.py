@@ -4,7 +4,6 @@ import mimetypes
 import os
 import subprocess
 import tempfile
-import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
@@ -50,7 +49,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/projects":
                 return self.send(core.all_items("project"))
             if path == "/api/state":
-                return self.send({"project": core.get("project", core.PROJECT.get()), "projects": core.all_items("project"),
+                return self.send({"project": dict(core.get("project", core.PROJECT.get()), dpr_enabled=True), "projects": core.all_items("project"),
                                   "scholarship": scholarship.snapshot(),
                                   "providers": core.providers.status(),
                                   "paper": core.paper(), "sources": [{"id": e["id"], "title": e["title"]} for e in core.all_items("evidence")],
@@ -116,30 +115,15 @@ class Handler(BaseHTTPRequestHandler):
                 if job["status"] == "queued":
                     scholarship.launch(job["id"])
                 return self.send(job)
-            if path == "/api/sessions" or (path == "/api/run" and scholarship.enabled()):
-                if not scholarship.enabled():
-                    raise ValueError("Enable DPR scholarship for this project first")
-                job = scholarship.create(data.get("prompt"), data.get("mode", "auto"), data.get("selection"), data.get("source_ids"), data.get("allow_all", False))
+            if path in ("/api/sessions", "/api/run"):
+                interface = data.get("interface")
+                if interface not in (None, "chat", "paper"):
+                    raise ValueError("Choose the chat or paper interface")
+                mode = "discuss" if interface == "chat" else data.get("mode", "revise" if interface == "paper" else "auto")
+                if interface == "paper" and mode not in ("revise", "review"):
+                    raise ValueError("Choose revise or review in paper mode")
+                job = scholarship.create(data.get("prompt"), mode, None if interface == "chat" else data.get("selection"), data.get("source_ids"), data.get("allow_all", False), data.get("context_session_id"))
                 scholarship.launch(job["id"])
-                return self.send(job, 202)
-            if path == "/api/run":
-                prompt = str(data.get("prompt", "")).strip()
-                if not prompt or len(prompt) > 12000:
-                    raise ValueError("Enter a prompt of at most 12,000 characters")
-                if not any(p["configured"] for p in core.providers.status()):
-                    raise ValueError("Set a real GROQ_API_KEY or OPEN_ROUTER_API_KEY in .env, then restart the server. Placeholder values are not API keys.")
-                with core.LOCK:
-                    if any(j["status"] in ("queued", "running") for j in core.all_items("job")):
-                        raise ValueError("A request is already running. Wait for it to finish.")
-                    selection = data.get("selection")
-                    if selection is not None:
-                        core.validate_selection(selection, core.paper())
-                    source_ids = core.validate_source_ids(data.get("source_ids", []), core.source_context())
-                    job = {"id": core.uid(), "prompt": prompt, "selection": selection,
-                           "source_ids": source_ids, "allow_all": data.get("allow_all") is True,
-                           "project_id": core.PROJECT.get(), "status": "queued", "tasks": [], "at": core.time.time()}
-                    core.put("job", job)
-                threading.Thread(target=core.run_job, args=(job["id"], job["project_id"]), daemon=True).start()
                 return self.send(job, 202)
             if path == "/api/evidence":
                 title = str(data.get("title", "")).strip()[:200]
@@ -171,12 +155,7 @@ class Handler(BaseHTTPRequestHandler):
                     if job["status"] == "queued":
                         scholarship.launch(job["id"])
                     return self.send(job)
-                if scholarship.enabled():
-                    raise ValueError("Legacy proposal: request a fresh revision under the new workflow")
-                job = core.decide(data["job_id"], data["task_id"], data["choice"])
-                if job["status"] == "queued":
-                    threading.Thread(target=core.run_job, args=(job["id"], job["project_id"]), daemon=True).start()
-                return self.send(job)
+                raise ValueError("Legacy proposal: request a fresh revision with unanimous agent review")
             if path == "/api/undo":
                 return self.send(core.undo())
             if path == "/api/restore":

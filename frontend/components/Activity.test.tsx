@@ -71,6 +71,7 @@ describe('research workspace rendering', () => {
     const task = {
       id: 'task',
       status: 'awaiting_approval',
+      approval_ready: true,
       instruction: 'Revise',
       proposal: { text: '**Prose**', claims: [{ text: 'A claim', citations: [] }] },
       review: { rationale: 'Review text' },

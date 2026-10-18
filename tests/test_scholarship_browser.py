@@ -37,7 +37,7 @@ class ScholarshipBrowserTests(unittest.TestCase):
             if "unsupported_claims:[string]" in system:
                 return {"unsupported_claims": [], "objections": [], "rationale": "No empirical assertions"}
             if "Independently review" in system:
-                return {"objections": [], "rationale": "Clear scope"}
+                return {"approve": True, "objections": [], "rationale": "Clear scope"}
             if "hand_raise:boolean" in system:
                 return {"hand_raise": True, "priority": 2, "confidence": .7, "pointer": "Investigate alternatives " + payload["perspective"], "relevant": True}
             if "summary:string" in system:

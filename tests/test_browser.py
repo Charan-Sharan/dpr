@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import core
+import providers
 import server
 
 
@@ -25,8 +26,10 @@ class BrowserTests(unittest.TestCase):
             def log_message(self, *args):
                 pass
 
-        def model(role, system, payload):
-            if role == "planner":
+        def model(provider, role, system, payload, **kwargs):
+            if "approve:boolean" in system:
+                return {"approve": True, "objections": [], "rationale": "Reviewed exact candidate"}
+            if "Break the user's instruction" in system:
                 if "Add an unsupported claim" in payload["prompt"]:
                     return {"tasks": [{"operation": "revise_section", "section_id": None, "heading": "Abstract",
                                        "instruction": "Add an unsupported claim", "change_requested": True}]}
@@ -35,7 +38,7 @@ class BrowserTests(unittest.TestCase):
                                        "section_id": None, "instruction": "Set the paper title", "change_requested": True}]}
                 return {"tasks": [{"section_id": payload["selection"]["section_id"],
                                    "instruction": "Rephrase selected text", "change_requested": True}]}
-            if role == "writer":
+            if "block_id:null|string,text,claims" in system:
                 if payload["instruction"] == "Add an unsupported claim":
                     return {"section_id": payload["section"]["id"], "operation": "append",
                             "text": "A statement accepted by the author.", "claims": [{"text": "Statement", "citations": []}]}
@@ -45,7 +48,7 @@ class BrowserTests(unittest.TestCase):
             return {"objections": [], "unsupported_claims": []}
 
         with tempfile.TemporaryDirectory() as directory, patch.object(core, "DB", Path(directory) / "test.db"), \
-                patch.object(core, "llm", side_effect=model), patch.dict(os.environ, {"GROQ_API_KEY": "test-only"}):
+                patch.object(providers, "complete", side_effect=model), patch.dict(os.environ, {"GROQ_API_KEY": "test-only"}):
             draft = "# Research notes\n\n## Introduction\n\nWrite **careful** prose.\n\n- First\n- Second\n\n```md\n## code heading\n```\n\n| Hello | Test |\n| --- | --- |\n| world | yes |\n"
             draft += ("\n\nMore paper content to read." * 45)
             draft += "\n\n## Methodology\n\nMethodology text.\n\n## Results\n\nResults text.\n\n## Discussion\n\nDiscussion text.\n\n## Conclusion\n\nFinal conclusion text.\n"

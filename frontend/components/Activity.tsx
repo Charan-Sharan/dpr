@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react'
+import { useUserDialog } from '@/hooks/useUserDialog'
 import { Button } from './ui/button'
 import { Markdown } from './Markdown'
 import { byTime, label, stamp } from '@/lib/api'
@@ -157,10 +158,19 @@ export function Proposal({
   mutate: Mutate
   inspect: (source: string, prefix?: string) => Promise<void>
 }) {
+  const { requestInput, dialog } = useUserDialog(job.id)
   async function decide(choice: string) {
     let rationale = ''
     if (choice === 'revise') {
-      rationale = window.prompt('What should change in this revision?') || ''
+      rationale =
+        (await requestInput({
+          title: 'Request revision',
+          description: 'Tell the writer what should change in this proposal.',
+          label: 'Revision instructions',
+          multiline: true,
+          maxLength: 12000,
+          confirmLabel: 'Request revision',
+        })) || ''
       if (!rationale.trim()) return
     }
     await mutate(`/api/sessions/${job.id}/decide`, { task_id: task.id, choice, rationale })
@@ -168,8 +178,46 @@ export function Proposal({
   const disabled = ['queued', 'running'].includes(job.status)
   return (
     <div className="card" data-task-id={task.id}>
+      {dialog}
       <strong>{task.instruction}</strong>
       <p>{label(task.status)}</p>
+      {task.proposal && !task.consensus && task.status === 'awaiting_approval' && (
+        <p>This proposal needs a fresh unanimous review. Choose Request revision.</p>
+      )}
+      {task.consensus && (
+        <section className="consensus-status" aria-label="Agent agreement">
+          <strong>
+            {task.consensus.votes.filter((vote) => vote.approve).length}/{job.panel.length} agents
+            approve · Draft round {task.consensus.round}
+          </strong>
+          <p>
+            {task.status === 'committed'
+              ? 'Saved with unanimous approval.'
+              : task.approval_ready
+                ? 'Everyone agrees. Ready to save.'
+                : 'Awaiting agreement on the current version. The paper has not changed.'}
+          </p>
+          {job.panel.map((participant) => {
+            const vote = task.consensus!.votes.find((item) => item.participant === participant.id)
+            return (
+              <details key={participant.id}>
+                <summary>
+                  {participant.perspective}:{' '}
+                  {vote ? (vote.approve ? 'Approved' : 'Changes requested') : 'Awaiting vote'}
+                </summary>
+                {vote && (
+                  <>
+                    <p>{vote.rationale}</p>
+                    {vote.objections.map((text, i) => (
+                      <p key={i}>{text}</p>
+                    ))}
+                  </>
+                )}
+              </details>
+            )
+          })}
+        </section>
+      )}
       {task.reason && (
         <DecisionSection
           title={task.status === 'committed' ? 'Original review concerns' : 'Review concerns'}
@@ -227,7 +275,7 @@ export function Proposal({
       )}
       {['awaiting_approval', 'disputed', 'blocked', 'needs_input'].includes(task.status) && (
         <div className="decision-actions">
-          {['awaiting_approval', 'disputed'].includes(task.status) && (
+          {task.approval_ready && task.status === 'awaiting_approval' && (
             <Action disabled={disabled} onAction={() => decide('allow')}>
               Allow
             </Action>

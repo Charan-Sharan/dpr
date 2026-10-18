@@ -714,6 +714,63 @@ article section {
   font-size: 12px;
   margin: 15px 0;
 }
+.interface-switch {
+  display: flex;
+  gap: 6px;
+}
+.paper-scroll[hidden] {
+  display: none;
+}
+.chat-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px 4px 24px;
+}
+.chat-intro {
+  margin: 12px 0 28px;
+}
+.chat-intro h1 {
+  font-size: 24px;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+.chat-intro p {
+  color: #566477;
+  line-height: 1.6;
+}
+.chat-session {
+  margin-bottom: 28px;
+}
+.chat-message {
+  padding: 16px;
+  border: 1px solid #dce2ea;
+  border-radius: 12px;
+  margin: 12px 0;
+  overflow-wrap: anywhere;
+}
+.chat-researcher {
+  background: #edf3fa;
+  margin-left: 24px;
+}
+.chat-summary {
+  background: #f2f7f1;
+}
+.shared-context {
+  margin: 0 0 8px;
+  font-size: 11px;
+}
+.consensus-status {
+  margin: 12px 0;
+  padding: 12px;
+  border: 1px solid #cad7e4;
+  border-radius: 8px;
+  background: #f6f8fb;
+}
+.consensus-status details {
+  margin-top: 8px;
+}
 .discussion-wide main {
   grid-template-columns: 200px minmax(0, 1fr) minmax(350px, 40vw);
 }
@@ -857,6 +914,9 @@ input[type='checkbox']:focus-visible {
 .form-fields > label {
   font-size: 13px;
   font-weight: 600;
+}
+.form-fields + .dialog-actions {
+  margin-top: 16px;
 }
 .form-error {
   color: #a54d4d;

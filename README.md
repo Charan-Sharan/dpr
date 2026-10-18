@@ -2,11 +2,15 @@
 
 A local, single-researcher workspace with multiple projects for human-directed, multi-agent paper revisions. It supports both GroqCloud and OpenRouter. Each project has an independent document, sources, requests, activity, and version history.
 
-## DPR scholarship workflow (opt-in)
+## Chat, Paper, and unanimous review
 
-Restart `python3 server.py`, then select **Enable DPR scholarship** in the project bar. This is a per-project opt-in; existing projects keep the legacy workflow until enabled. The first startup of this version backs up an existing SQLite database before recording schema version 2. Existing documents and histories are retained. Interrupted jobs are marked for explicit continuation, never silently restarted.
+Use **Chat** to brainstorm with multiple agents and **Paper** to write or review the saved document. Switching views keeps each prompt draft, conversation, source, and working note in the same project. Chat requests always discuss; they cannot edit the document. **Use discussion in Paper** prepares a writing request and prioritizes that conversation. Recent actual turns and discussion summaries (up to roughly 8,000 characters), plus relevant working memory, are supplied to paper planning, drafting, and review. Complete transcripts remain in the project even when model context is shortened. Projects do not share context.
 
-Use **Discuss** for bounded multi-agent inquiry, **Revise** for proposed document edits, **Review whole paper** for coverage-tracked review, or **Auto** to classify the instruction. Generated prose—including rephrasing—does not enter the paper until you approve it in **Decisions**. Explicit title changes and section moves remain immediate and undoable. If the model invents a title instead of using the exact title you requested, you will be asked to specify it.
+Every new request uses the shared session workflow. Existing documents, versions, and legacy history remain available; old proposals must be regenerated to obtain unanimous approval. Interrupted jobs require explicit continuation.
+
+For each writing task, agents collaborate on a single candidate. Every panel member—including its author—must explicitly approve the exact candidate with no unresolved objections. If anyone disagrees, another participant drafts a revision from all feedback and everyone votes again. Up to three candidate rounds run automatically within the 40-attempt session budget. Unresolved work stays disputed or paused and cannot be saved; use **Request revision** or continue with a new objective. Missing votes, invalid responses, and provider failures never count as agreement.
+
+Votes are bound to the proposal, instruction, panel configuration, and saved document version. Changed proposals, new instructions, panel changes, and document edits require fresh approval. **Decisions** shows the vote count, individual explanations, and draft round. After unanimity, use **Allow**, or enable **Auto-save agreed proposals** for new requests. Automatic saving cannot bypass dissent. Requested titles and section moves also pass panel approval. Direct human edits through **Edit Markdown** and **Edit title** remain available.
 
 The right panel has **Discussion**, **Decisions**, **Memory**, and **Activity** tabs. Expand it for longer conversations. Pause to edit/recommend the participant panel. You can reply to a turn, inject context, redirect, stop, or request your own turn. Each inquiry round allows up to six contribution turns, three per participant, and 40 total provider attempts (including retries and fallback). Checkpoints preserve disagreements and ask for your next objective. Replies at the limit are saved without silently starting more model calls; use **Continue round** to authorize another bounded round.
 
@@ -14,7 +18,7 @@ Proposals include before/after text, a line diff, participant reviews, and optio
 
 Reasoning memory records assumptions, alternatives, claims, actions, open questions, and researcher decisions with provenance and correction history. Quotation matches are explicitly not semantic verification. Old memory is marked stale after the document changes. Whole-paper reviews process every section in bounded chunks, checkpoint their coverage, and synthesize findings in batches; partial reviews never appear complete. **Mark reviewed** applies only to the reviewed document version and is not a correctness certification.
 
-Files are stored locally, but relevant source excerpts, paper context, and reasoning are sent to configured Groq/OpenRouter providers during model requests. No live calls happen during migration or recovery. Tests use mocked providers. This is a local prototype; live-provider quality and researcher learning benefits have not been evaluated. The legacy behavior below applies when the opt-in is disabled.
+Files are stored locally, but relevant source excerpts, paper context, and reasoning are sent to configured Groq/OpenRouter providers during model requests. No live calls happen during migration or recovery. Tests use mocked providers. This is a local prototype; live-provider quality and researcher learning benefits have not been evaluated.
 
 The reasoning workflow is an independent adaptation of [Multi-Agent-Reasoning](https://github.com/Skanda-P-R/Multi-Agent-Reasoning/tree/3bf193915b3a557637b7c8e6867e1c9a369bbd0e), not an imported engine or an API-compatible fork. `scholarship.py` handles durable sessions, participant scheduling, memory, and approval; `core.py` handles document validation and versioned commits; `providers.py` handles model requests; `server.py` serves the project-scoped API and static UI. Run one server process per database, on loopback only.
 
@@ -75,7 +79,7 @@ Run `python3 check_providers.py` to send a tiny JSON completion to each configur
 The central view renders the latest saved document. It updates after a committed agent revision, a manual save, or undo. Proposed revisions, objections, and inquiry findings appear alongside the document; they are not presented as accepted prose. New workspaces start empty. Existing documents and version history are preserved.
 
 - Ask “Update the introduction to explain…” or “Add an implementation section with these steps…”. Agents can append content, replace a block, rewrite a section, or create a section.
-- Ask “Move Literature Survey after Introduction” to reorder an existing section directly. The move preserves its text, IDs, citations, and history, and creates an undoable version without calling a writing model. Minor heading typos are matched only when the destination is unambiguous. New sections requested “after Introduction” are inserted there rather than appended to the end.
+- Ask “Move Literature Survey after Introduction” to reorder an existing section directly. The move preserves its text, IDs, citations, and history, and creates an undoable version after every panel member approves the move. Minor heading typos are matched only when the destination is unambiguous. New sections requested “after Introduction” are inserted there rather than appended to the end.
 - Click **Add reference** beside an uploaded source to insert its name at the cursor in the prompt. You can keep typing around it or add several sources. The request also carries the selected source IDs, so files with the same name remain distinct and selected files are prioritized in agent context. Removing the mention before sending removes its selection from that request.
 - “Let's work on a paper titled …” sets the actual document title as a versioned edit, without creating a title section or requiring evidence checks. This changes the paper title, not the project name in the dropdown. Follow-ups can refer to recent requests in the same project.
 - “Fill the abstract” can draft a provisional abstract from the title/topic, expressing scope and intended inquiry without inventing findings. Sources and citations are optional; normal review still checks clarity, consistency, and the requested change. If actual measurements or other essential information are missing, the app asks for that input alongside the document instead of inserting an unavailable-content message into the paper.
@@ -92,13 +96,13 @@ Agent activity is grouped by request, with newest requests first and each reques
 
 Normal review objections are sent back to the writer for one revision attempt, followed by fresh review. Both attempts are retained in the task history. Unresolved review objections still require human attention. Source-review warnings do not trigger a retry or a separate approval gate. To reproduce the title-then-abstract flow using live providers in a temporary database, run `python3 check_providers.py --writing-intent`.
 
-The **Allow all** checkbox at the top of the right panel controls new requests and remembers its setting per project. It defaults to unchecked: generated proposals wait for **Allow** or **Reject** (scholarship also offers **Request revision**). When checked, structurally valid proposals save automatically, including proposals with review disagreements. Explicit title changes and section moves still save immediately. Source support is optional and is never an approval requirement. Existing proposals formerly held for source checks are presented for a normal decision and are never automatically saved during an upgrade. Historical records are retained, but documents no longer display the old evidence-override warning. Stale-edit, operation, and selection-boundary checks remain enforced.
+The **Auto-save agreed proposals** checkbox remembers its setting per project and applies to new requests. It defaults to unchecked. Generated changes require unanimous panel approval in either case; when unchecked, they also wait for your **Allow** decision. Sources are optional, but agents may object to unsupported empirical assertions. Legacy proposals without explicit votes must be regenerated. Stale-edit, operation, and selection-boundary checks remain enforced.
 
 ## What works
 
 - Versioned document with stable section/block IDs, Markdown rendering, manual draft editing, and Markdown export.
 - Uploaded text and PDF evidence, with exact quoted passage checks.
-- Groq/OpenRouter-backed planner, writer, skeptical/methodological reviewer, and optional source reviewer. The planner picks task scopes; methodology review is selected when relevant.
+- Groq/OpenRouter-backed planner and a panel of two to five participants. The planner picks task scopes; the entire panel reviews each candidate, and authors rotate when revisions are needed.
 - Live event polling with proposals, objections, decisions, and inquiry findings.
 - Independent tasks can commit separately. Disputed edits require a human decision; unsupported claims are blocked. Inquiry-only tasks leave the paper alone.
 - Durable jobs, decisions, evidence, document snapshots, and undo as a new version.
@@ -106,7 +110,7 @@ The **Allow all** checkbox at the top of the right panel controls new requests a
 
 ## DPR principles
 
-The scholar directs the inquiry and owns the conclusions. The shared document is the persistent artifact of that inquiry. Reviewers challenge claims and interpretations; agreement among models is not proof. Uploaded sources support traceable evidence checks. Generated prose waits for explicit Allow in both workflows unless the researcher checks Allow all for new requests. Changes can be undone. Diverse perspectives can strengthen scrutiny, but models may share errors and role labels do not guarantee independent reasoning.
+The scholar directs the inquiry and owns the conclusions. The shared document is the persistent artifact of that inquiry. Reviewers challenge claims and interpretations; agreement among models is not proof. Uploaded sources support traceable evidence checks. Generated prose requires unanimous approval and waits for explicit Allow unless automatic saving of agreed proposals is enabled. Changes can be undone. Diverse perspectives can strengthen scrutiny, but models may share errors and role labels do not guarantee independent reasoning.
 
 ## Current limits
 

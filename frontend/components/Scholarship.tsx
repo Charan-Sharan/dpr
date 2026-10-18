@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useUserDialog } from '@/hooks/useUserDialog'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from './ui/tabs'
 import { Action, Proposal, type Mutate } from './Activity'
 import { Markdown } from './Markdown'
@@ -17,19 +18,46 @@ export function Scholarship({
   openPanel: (job: Job) => void
 }) {
   const [tab, setTab] = useState('discussion')
+  const { requestInput, dialog } = useUserDialog(state.project.id)
   const { sessions, memory } = state.scholarship
   const sessionAction = (job: Job, action: string, text = '', extra = {}) =>
     mutate(`/api/sessions/${job.id}/${action}`, { text, ...extra })
-  const contribute = (job: Job, action: string, reply_to?: string) => {
-    const text = window.prompt(
-      ['continue', 'redirect'].includes(action)
-        ? 'What objective should the next round pursue?'
-        : 'Your contribution or instruction',
-    )
-    if (text?.trim()) return sessionAction(job, action, text, { reply_to })
+  const contribute = async (job: Job, action: string, reply_to?: string) => {
+    const nextRound = ['continue', 'redirect'].includes(action)
+    const title =
+      action === 'redirect'
+        ? 'Redirect discussion'
+        : action === 'continue'
+          ? 'Continue request'
+          : action === 'inject'
+            ? 'Inject context'
+            : reply_to
+              ? 'Challenge / reply'
+              : 'Reply'
+    const text = await requestInput({
+      title,
+      description: nextRound
+        ? 'Set the objective for the next round.'
+        : action === 'inject'
+          ? 'Add information the participants should consider.'
+          : 'Share your contribution or respond to an argument.',
+      label: nextRound ? 'Next objective' : action === 'inject' ? 'Context' : 'Your reply',
+      multiline: true,
+      maxLength: 12000,
+      confirmLabel:
+        action === 'redirect'
+          ? 'Redirect'
+          : action === 'continue'
+            ? 'Continue'
+            : action === 'inject'
+              ? 'Add context'
+              : 'Send reply',
+    })
+    if (text !== null) return sessionAction(job, action, text, { reply_to })
   }
   return (
     <Tabs value={tab} onValueChange={setTab} id="scholarshipPanel">
+      {dialog}
       <TabsList className="session-tabs" aria-label="Scholarship views">
         {['discussion', 'decisions', 'memory', 'activity'].map((value) => (
           <TabsTrigger key={value} value={value} data-tab={value}>
@@ -78,8 +106,17 @@ export function Scholarship({
                   </Action>
                 ))}
                 <Action
-                  onAction={() => {
-                    const text = window.prompt('Correct this memory entry', item.text)
+                  onAction={async () => {
+                    const text = await requestInput({
+                      title: 'Correct memory entry',
+                      description:
+                        'Update this working note. Its correction history will be retained.',
+                      label: 'Memory entry',
+                      defaultValue: item.text,
+                      multiline: true,
+                      maxLength: 12000,
+                      confirmLabel: 'Save correction',
+                    })
                     if (text !== null)
                       return mutate('/api/memory', { id: item.id, action: 'correct', text })
                   }}
@@ -313,7 +350,7 @@ export function Scholarship({
             {!sessions.length && (
               <p>
                 Ask a research question, request a revision, or review your paper. Generated prose
-                waits for Allow unless Allow all is checked.
+                requires every participant's approval before it can be saved.
               </p>
             )}
             {tab === 'activity' && state.jobs.some((job) => job.schema !== 2) && (
