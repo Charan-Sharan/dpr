@@ -27,7 +27,7 @@ export function App() {
   const [project, setProject] = useState(
     () => new URLSearchParams(location.search).get('project') || 'default',
   )
-  const { requestInput, dialog } = useUserDialog(project)
+  const { requestInput, confirm, dialog } = useUserDialog(project)
   const promptRef = useRef<HTMLTextAreaElement>(null)
   const modeRef = useRef<HTMLSelectElement>(null)
   const drafts = useRef(new Map<string, string>())
@@ -63,7 +63,13 @@ export function App() {
     },
     [project],
   )
-  const fallback = useCallback(() => switchProject('default'), [switchProject])
+  const fallback = useCallback(() => {
+    void api<{ id: string }[]>('/api/projects', project)
+      .then((projects) => {
+        if (activeProject.current === project && projects[0]) switchProject(projects[0].id)
+      })
+      .catch(() => {})
+  }, [project, switchProject])
   const { state, refresh, notice, message } = useWorkspace(project, fallback)
   const stateRef = useRef<Snapshot | null>(state)
   stateRef.current = state
@@ -127,11 +133,78 @@ export function App() {
       if (activeProject.current === project) notice(error)
     }
   }
+  async function deleteChat(id: string) {
+    if (
+      busyRef.current ||
+      !(await confirm({
+        title: 'Delete this chat?',
+        description:
+          'Permanently delete this request, its discussion, decisions, activity, and working memory. Saved document edits and text copied into other chats will remain. Pause or stop active requests first.',
+        confirmLabel: 'Delete chat',
+      }))
+    )
+      return
+    busyRef.current = true
+    setBusy(true)
+    try {
+      await api(`/api/sessions/${id}/delete`, project, {})
+      if (contextSession === id) setContextSession(null)
+      await refresh()
+    } catch (error) {
+      notice(error)
+    } finally {
+      busyRef.current = false
+      setBusy(false)
+    }
+  }
+  async function deleteProject() {
+    if (
+      !state ||
+      busyRef.current ||
+      !(await confirm({
+        title: `Delete project “${state.project.name}”?`,
+        description:
+          'Permanently delete this project and all its chats, sources, documents, versions, and working memory. This cannot be undone. Pause or stop active requests first.',
+        confirmLabel: 'Delete project',
+      }))
+    )
+      return
+    busyRef.current = true
+    setBusy(true)
+    try {
+      const result = await api<{ next_project: string }>('/api/projects/delete', project, {})
+      busyRef.current = false
+      if (promptRef.current) promptRef.current.value = ''
+      switchProject(result.next_project)
+      for (const key of [...drafts.current.keys()])
+        if (key.startsWith(`${project}:`)) drafts.current.delete(key)
+      for (const key of [...references.current.keys()])
+        if (key.startsWith(`${project}:`)) references.current.delete(key)
+      setApprovalPreferences((previous) => {
+        const next = { ...previous }
+        delete next[project]
+        try {
+          localStorage.setItem('dpr-allow-all', JSON.stringify(next))
+        } catch {
+          /* Storage unavailable. */
+        }
+        return next
+      })
+    } catch (error) {
+      notice(error)
+    } finally {
+      busyRef.current = false
+      setBusy(false)
+    }
+  }
   async function inspect(id: string, prefix = '') {
     try {
       const source = await api<Source>('/api/source/' + id, project)
       if (activeProject.current === project)
-        setModal({ kind: 'detail', text: `${source.title}\n\n${prefix}${source.text}` })
+        setModal({
+          kind: 'detail',
+          text: `${source.title}\n${source.url || 'Uploaded source'}\n${source.doi ? `DOI: ${source.doi}\n` : ''}${source.access_level || 'uploaded_text'}\n\n${prefix}${source.text}`,
+        })
     } catch (error) {
       if (activeProject.current === project) notice(error)
     }
@@ -156,6 +229,20 @@ export function App() {
     }
     prompt.focus()
   }
+  const readyEdits = (state?.scholarship.sessions || []).flatMap((job) =>
+    job.tasks
+      .filter((task) => task.status === 'awaiting_approval' && task.approval_ready)
+      .map((task) => ({ job, task })),
+  )
+  async function saveReadyEdit({ job, task }: (typeof readyEdits)[number]) {
+    await api('/api/sessions/' + job.id + '/decide', project, {
+      task_id: task.id,
+      choice: 'allow',
+      fingerprint: task.consensus?.fingerprint,
+    })
+    await refresh()
+    notice('Approved edit saved to the paper.')
+  }
   async function run() {
     const prompt = promptRef.current?.value.trim()
     if (
@@ -168,17 +255,39 @@ export function App() {
     busyRef.current = true
     setBusy(true)
     try {
-      await api('/api/run', project, {
-        prompt,
-        allow_all: allowAll,
-        interface: view,
-        context_session_id: contextSession,
-        selection: view === 'paper' ? selection : null,
-        source_ids: [...(references.current.get(`${project}:${view}`) || new Map<string, string>())]
-          .filter(([, marker]) => prompt.includes(marker))
-          .map(([id]) => id),
-        mode: view === 'chat' ? 'discuss' : modeRef.current?.value || 'revise',
-      })
+      const saveCommand =
+        /^(?:ok[, ]+)?(?:please )?(?:(?:save|apply|make) (?:the |this |that )?(?:approved |agreed |proposed )?(?:edit|change|update|proposal)s?(?: (?:to|in) (?:the |my )?paper)?|(?:update|edit) (?:(?:it |this )?in )?(?:the |my )?paper)[.!]?$/i
+      if (
+        view === 'paper' &&
+        modeRef.current?.value === 'revise' &&
+        !selection &&
+        !contextSession &&
+        saveCommand.test(prompt)
+      ) {
+        if (readyEdits.length !== 1) {
+          notice(
+            readyEdits.length
+              ? 'Choose the approved edit to save above the paper.'
+              : 'No approved edit is ready to save. Check Decisions for outstanding reviews.',
+          )
+          return
+        }
+        await saveReadyEdit(readyEdits[0])
+      } else {
+        await api('/api/run', project, {
+          prompt,
+          allow_all: allowAll,
+          interface: view,
+          context_session_id: contextSession,
+          selection: view === 'paper' ? selection : null,
+          source_ids: [
+            ...(references.current.get(`${project}:${view}`) || new Map<string, string>()),
+          ]
+            .filter(([, marker]) => prompt.includes(marker))
+            .map(([id]) => id),
+          mode: view === 'chat' ? 'discuss' : modeRef.current?.value || 'revise',
+        })
+      }
       promptRef.current!.value = ''
       references.current.delete(`${project}:${view}`)
       setContextSession(null)
@@ -268,6 +377,15 @@ export function App() {
           >
             <Plus />
             New project
+          </Button>
+          <Button
+            id="deleteProject"
+            variant="ghost"
+            size="sm"
+            disabled={busy || !state}
+            onClick={() => void deleteProject()}
+          >
+            Delete project
           </Button>
         </div>
         <span id="providerStatus" role="status">
@@ -369,6 +487,7 @@ export function App() {
           </Button>
           {view === 'chat' && state && (
             <Chat
+              remove={(id) => void deleteChat(id)}
               key={project}
               sessions={state.scholarship.sessions}
               write={(job) => {
@@ -423,6 +542,36 @@ export function App() {
                 </Button>
               </div>
             </div>
+            {readyEdits.map((edit) => (
+              <div className="card" key={edit.task.id}>
+                <strong>
+                  {edit.task.base_section?.heading || edit.task.heading || edit.task.instruction}
+                </strong>
+                <p>All reviewers approved this edit. Ready to save.</p>
+                <details>
+                  <summary>Preview approved edit</summary>
+                  <pre>{edit.task.diff || edit.task.proposal?.text || edit.task.instruction}</pre>
+                </details>
+                <Button
+                  disabled={busy || active}
+                  onClick={async () => {
+                    if (busyRef.current) return
+                    busyRef.current = true
+                    setBusy(true)
+                    try {
+                      await saveReadyEdit(edit)
+                    } catch (error) {
+                      notice(error)
+                    } finally {
+                      busyRef.current = false
+                      setBusy(false)
+                    }
+                  }}
+                >
+                  Save to paper
+                </Button>
+              </div>
+            ))}
             {state ? (
               <Document
                 key={project}
@@ -552,6 +701,7 @@ export function App() {
           {enabled && state && (
             <>
               <Scholarship
+                remove={(id) => void deleteChat(id)}
                 key={project}
                 state={state}
                 mutate={mutate}
@@ -584,11 +734,13 @@ export function App() {
                 .sort((a, b) => b.number - a.number)
                 .slice(0, 20)
                 .map((version) => {
+                  const isCurrent = version.id === state.paper.id
                   return (
                     <div className="version-row" key={version.id}>
                       <Button
                         variant="ghost"
                         className="version-item"
+                        aria-current={isCurrent ? 'true' : undefined}
                         onClick={async () => {
                           try {
                             const item = await api<Snapshot['paper']>(
@@ -619,7 +771,7 @@ export function App() {
                           }
                         }}
                       >
-                        v{version.number} · {version.prompt}
+                        v{version.number}{isCurrent ? ' · Current' : ''} · {version.prompt}
                       </Button>
                     </div>
                   )

@@ -1,8 +1,10 @@
 export interface Citation {
   source_id: string
   quote: string
+  passage_id?: string
 }
 export interface Claim {
+  kind?: string
   text: string
   citations?: Citation[]
 }
@@ -28,6 +30,10 @@ export interface Source {
   id: string
   title: string
   text?: string
+  url?: string
+  doi?: string
+  access_level?: string
+  content_hash?: string
 }
 export interface Project {
   id: string
@@ -35,6 +41,9 @@ export interface Project {
   dpr_enabled?: boolean
 }
 export interface Task {
+  base_section?: { heading: string } | null
+  heading?: string | null
+  operation?: string
   id: string
   status: string
   instruction: string
@@ -44,7 +53,22 @@ export interface Task {
   finding?: { finding: string }
   proposal?: { text: string; claims?: Claim[] }
   review?: { rationale: string }
-  audit?: { rationale: string }
+  audit?: {
+    rationale: string
+    unsupported_claims?: string[]
+    objections?: string[]
+    diagnostics?: { claim: string; text: string }[]
+  }
+  phase?: string
+  preparation?: { rationale: string; missing_evidence: string[] }
+  evidence?: { queries: string[]; failures: { url?: string; query?: string; reason: string }[] }
+  issues?: { id: string; text: string; claim: string; origin?: string; status: string; resolution?: string }[]
+  researcher_override?: { rationale: string; at: number; consensus_round?: number; dissent?: string[] }
+  candidate_history?: {
+    perspective: string
+    round: number
+    proposal: { text: string; rationale: string; objections?: string[] }
+  }[]
   approval_ready?: boolean
   consensus?: {
     fingerprint: string
@@ -74,7 +98,6 @@ export interface Participant {
   perspective: string
   provider: string
   model: string
-  role: string
 }
 export interface Turn {
   id: string
@@ -101,6 +124,10 @@ export interface Job {
   contributions: number
   panel: Participant[]
   actual_models?: Record<string, string>
+  actual_providers?: Record<string, string>
+  phase?: string
+  current_speaker?: string
+  answer_task?: Task
   turns: Turn[]
   activity: Activity[]
   coverage?: string[]

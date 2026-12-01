@@ -23,6 +23,27 @@ class WritingIntentTests(unittest.TestCase):
         core.put("job", job)
         return job
 
+    def test_review_with_corrected_version_repairs_targetless_plan(self):
+        prompt = ('Source: “Pilot methods record” Source: “Pilot results record” '
+                  'Review this manuscript against the two pilot records. End with a corrected version.')
+        bad = {"tasks": [{"operation": "revise_section", "instruction": "Provide corrected text"}]}
+        review = {"tasks": [{"operation": "inquiry", "instruction": prompt}]}
+        with patch.object(core, "llm", side_effect=[bad, review]) as model:
+            tasks = core.plan_tasks(prompt, self.before)
+        self.assertEqual([t["operation"] for t in tasks], ["inquiry"])
+        self.assertEqual(model.call_args.args[2]["prompt"], prompt)
+        self.assertIn("correction", model.call_args.args[2])
+        self.assertEqual(core.paper(), self.before)
+
+    def test_repeated_targetless_edit_requests_input_without_partial_plan(self):
+        bad = {"tasks": [{"operation": "set_title", "title": "Changed"},
+                         {"operation": "revise_section", "instruction": "Add text"}]}
+        with patch.object(core, "llm", return_value=bad) as model:
+            tasks = core.plan_tasks("Update my manuscript", self.before)
+        self.assertEqual(model.call_count, 2)
+        self.assertEqual([task["operation"] for task in tasks], ["clarify"])
+        self.assertEqual(core.paper(), self.before)
+
     def test_title_updates_document_without_writer_or_evidence_calls(self):
         job = self.job("Lets work on a papper titled " + TITLE)
         plan = {"tasks": [{"operation": "set_title", "title": TITLE, "section_id": None,

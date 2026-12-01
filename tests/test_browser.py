@@ -27,6 +27,8 @@ class BrowserTests(unittest.TestCase):
                 pass
 
         def model(provider, role, system, payload, **kwargs):
+            if "Prepare evidence before writing" in system:
+                return {"kind": "hypothesis", "queries": [], "missing_evidence": [], "rationale": "Prospective text"}
             if "approve:boolean" in system:
                 return {"approve": True, "objections": [], "rationale": "Reviewed exact candidate"}
             if "Break the user's instruction" in system:
@@ -41,11 +43,11 @@ class BrowserTests(unittest.TestCase):
             if "block_id:null|string,text,claims" in system:
                 if payload["instruction"] == "Add an unsupported claim":
                     return {"section_id": payload["section"]["id"], "operation": "append",
-                            "text": "A statement accepted by the author.", "claims": [{"text": "Statement", "citations": []}]}
+                            "text": "A statement accepted by the author.", "claims": [{"text": "Statement", "kind": "hypothesis", "citations": []}], "rationale": "Reviewed scope", "objections": []}
                 block = payload["section"]["blocks"][0]
                 return {"section_id": payload["section"]["id"], "block_id": block["id"],
-                        "operation": "replace_block", "text": block["text"].replace("Write", "Compose", 1), "claims": []}
-            return {"objections": [], "unsupported_claims": []}
+                        "operation": "replace_block", "text": block["text"].replace("Write", "Compose", 1), "claims": [], "rationale": "Reviewed earlier text", "objections": []}
+            return {"objections": [], "unsupported_claims": [], "rationale": "No unsupported assertions"}
 
         with tempfile.TemporaryDirectory() as directory, patch.object(core, "DB", Path(directory) / "test.db"), \
                 patch.object(providers, "complete", side_effect=model), patch.dict(os.environ, {"GROQ_API_KEY": "test-only"}):

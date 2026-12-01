@@ -17,7 +17,7 @@ class ConsensusTests(unittest.TestCase):
     def test_dissent_blocks_manual_and_automatic_save(self):
         original = self.model
         def dissent(provider, role, system, payload, **kwargs):
-            if "approve:boolean" in system and payload["perspective"] == "Skeptic":
+            if "approve:boolean" in system and payload["perspective"] == "Agent 3":
                 return {"approve": False, "objections": ["Scope is ambiguous"], "rationale": "Narrow the scope"}
             return original(provider, role, system, payload, **kwargs)
         with patch.object(providers, "complete", side_effect=dissent):
@@ -30,7 +30,7 @@ class ConsensusTests(unittest.TestCase):
         self.assertEqual(len(task["consensus"]["votes"]), 3)
         self.assertEqual(len(task["attempts"]), 2)
         self.assertEqual(job["status"], "awaiting_input")
-        with self.assertRaisesRegex(ValueError, "Every panel member"):
+        with self.assertRaisesRegex(ValueError, "Every panel member|open issues"):
             s.decide(job["id"], task["id"], "allow")
         with self.assertRaises(ValueError):
             core.commit(task, job)
@@ -44,7 +44,7 @@ class ConsensusTests(unittest.TestCase):
                 if payload.get("previous_feedback"):
                     result["text"] = "A narrower proposed research scope."
                 return result
-            if "approve:boolean" in system and payload["perspective"] == "Skeptic" and payload["proposal"]["text"] == "A proposed research scope.":
+            if "approve:boolean" in system and payload["perspective"] == "Agent 3" and payload["proposal"]["text"] == "A proposed research scope.":
                 return {"approve": False, "objections": ["Narrow the scope"], "rationale": "Too broad"}
             return original(provider, role, system, payload, **kwargs)
         with patch.object(providers, "complete", side_effect=revise):
@@ -56,6 +56,41 @@ class ConsensusTests(unittest.TestCase):
         self.assertTrue(all(v["approve"] for v in task["consensus"]["votes"]))
         self.assertNotEqual(task["attempts"][0]["consensus"]["fingerprint"], task["consensus"]["fingerprint"])
         self.assertIn("narrower", core.markdown(core.paper()))
+
+    def test_researcher_can_record_an_override_after_complete_clean_review(self):
+        original = self.model
+
+        def dissent(provider, role, system, payload, **kwargs):
+            if "approve:boolean" in system and payload["perspective"] == "Agent 3":
+                return {"approve": False, "objections": ["Consider a narrower scope"], "rationale": "The scope could be more focused"}
+            return original(provider, role, system, payload, **kwargs)
+
+        with patch.object(providers, "complete", side_effect=dissent):
+            job = self.run_session("revise")
+        task = job["tasks"][0]
+        self.assertEqual(task["status"], "disputed")
+        self.assertTrue(core.researcher_override_eligible(task, job))
+        result = s.decide(job["id"], task["id"], "override", "I accept the broader scope for this pilot draft.",
+                          task["consensus"]["fingerprint"])
+        saved = result["tasks"][0]
+        self.assertEqual(saved["status"], "committed")
+        self.assertIn("broader scope", saved["researcher_override"]["rationale"])
+        self.assertIn("A proposed research scope.", core.markdown(core.paper()))
+        self.assertFalse(saved["consensus"]["unanimous"])
+
+    def test_researcher_override_rejects_heading_only_or_evidence_blocked_proposal(self):
+        job = self.run_session("revise")
+        task = job["tasks"][0]
+        task["status"] = "disputed"
+        task["proposal"]["text"] = "## Observations, Inferences, and Limitations"
+        task["consensus"]["fingerprint"] = core.proposal_fingerprint(task, job)
+        task["consensus"]["votes"][-1].update(approve=False, objections=["Add substantive text"])
+        task.setdefault("issues", []).append({"id": "source-issue", "origin": "evidence", "status": "open"})
+        core.put("job", job)
+        self.assertFalse(core.researcher_override_eligible(task, job))
+        with self.assertRaisesRegex(ValueError, "unresolved evidence or validation issues"):
+            s.decide(job["id"], task["id"], "override", "I want to proceed", task["consensus"]["fingerprint"])
+        self.assertEqual(core.paper()["id"], self.version["id"])
 
     def test_changed_candidate_or_panel_invalidates_approval(self):
         job = self.run_session("revise")
@@ -79,7 +114,7 @@ class ConsensusTests(unittest.TestCase):
     def test_no_implicit_approval_from_missing_or_malformed_vote(self):
         original = self.model
         def invalid(provider, role, system, payload, **kwargs):
-            if "approve:boolean" in system and payload["perspective"] == "Domain specialist":
+            if "approve:boolean" in system and payload["perspective"] == "Agent 1":
                 return {"approve": "true", "objections": [], "rationale": "Looks fine"}
             return original(provider, role, system, payload, **kwargs)
         with patch.object(providers, "complete", side_effect=invalid):
@@ -94,7 +129,7 @@ class ConsensusTests(unittest.TestCase):
         seen = []
         def long_candidate(provider, role, system, payload, **kwargs):
             if "block_id:null|string,text,claims" in system:
-                return {"section_id": payload["section"]["id"], "operation": "replace_section", "text": proposed, "claims": []}
+                return {"section_id": payload["section"]["id"], "operation": "replace_section", "text": proposed, "claims": [], "rationale": "Retained complete candidate", "objections": []}
             if "approve:boolean" in system:
                 seen.append(payload["proposal"]["text"])
             return original(provider, role, system, payload, **kwargs)
@@ -117,7 +152,7 @@ class ConsensusTests(unittest.TestCase):
 
     def test_resume_keeps_completed_votes_and_finishes_missing_vote(self):
         job = s.create("Revise introduction", "revise")
-        job["calls"] = 36  # plan + draft + two votes, then pause
+        job["calls"] = 32  # plan + preparation + three contributors + audit + two votes
         core.put("job", job)
         s.execute(job["id"])
         paused = s.get(job["id"])

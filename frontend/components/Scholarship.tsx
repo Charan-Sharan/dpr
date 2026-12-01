@@ -1,3 +1,4 @@
+import { ProtocolStatus } from './ProtocolStatus'
 import { useState } from 'react'
 import { useUserDialog } from '@/hooks/useUserDialog'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from './ui/tabs'
@@ -6,13 +7,30 @@ import { Markdown } from './Markdown'
 import { byTime, label, stamp } from '@/lib/api'
 import type { Job, Snapshot } from '@/types'
 
+function sessionSummary(job: Job) {
+  switch (job.answer_task?.status) {
+    case 'agreed':
+      return job.answer_task.approval_ready
+        ? 'The agents agreed on this answer. The paper has not been changed.'
+        : 'An earlier agreement is stale after a document or evidence change.'
+    case 'disputed':
+      return 'The agents did not reach agreement. Review the details or continue in Paper.'
+    case 'needs_input':
+      return 'The agents need your input before they can finish.'
+    default:
+      return job.summary || job.status
+  }
+}
+
 export function Scholarship({
   state,
   mutate,
   inspect,
   openPanel,
+  remove,
 }: {
   state: Snapshot
+  remove: (id: string) => void
   mutate: Mutate
   inspect: (id: string, prefix?: string) => Promise<void>
   openPanel: (job: Job) => void
@@ -158,47 +176,83 @@ export function Scholarship({
                 <section className="activity-run" data-session-id={job.id} key={job.id}>
                   <div className="card">
                     <strong>{job.prompt}</strong>
+                    <Action onAction={() => remove(job.id)}>Delete chat</Action>
                     <span className="stamp">{stamp(job.at)}</span>
                     <p>
                       {label(job.status)} · Round {job.round}
                     </p>
-                    <p>{job.summary}</p>
-                    <p className="hint">
-                      {job.mode === 'revise'
-                        ? `${job.tasks.filter((t) => ['committed', 'rejected', 'superseded'].includes(t.status)).length}/${job.tasks.length} editing tasks resolved`
-                        : job.mode === 'review'
-                          ? `${(job.coverage || []).length} sections reviewed`
-                          : `${job.contributions}/6 contributions`}{' '}
-                      · {job.calls}/40 provider attempts
-                    </p>
+                    {job.status === 'running' && job.current_speaker ? (
+                      <p>
+                        {job.current_speaker}{' '}
+                        {job.phase === 'final_approval'
+                          ? 'is checking the final wording.'
+                          : job.phase === 'reviewing_passages'
+                            ? 'is reviewing a passage of the paper.'
+                            : 'is working on the shared draft.'}
+                      </p>
+                    ) : (
+                      <p>{sessionSummary(job)}</p>
+                    )}
+                    <details>
+                      <summary>Run details</summary>
+                      {job.phase && <p>{label(job.phase)}</p>}
+                      {job.mode === 'revise' &&
+                        job.tasks.some((t) => t.operation !== 'inquiry') && (
+                          <p>
+                            {
+                              job.tasks.filter((t) =>
+                                ['committed', 'rejected', 'superseded'].includes(t.status),
+                              ).length
+                            }
+                            /{job.tasks.filter((t) => t.operation !== 'inquiry').length} editing
+                            tasks resolved
+                          </p>
+                        )}
+                      {job.mode === 'review' && (
+                        <p>{job.coverage?.length || 0} sections reviewed</p>
+                      )}
+                      <p>
+                        {job.contributions} contributions · {job.calls}/40 provider attempts
+                      </p>
+                    </details>
                     {tab === 'discussion' && (
                       <>
                         {['queued', 'running'].includes(job.status) && (
                           <>
                             <Action onAction={() => sessionAction(job, 'pause')}>Pause</Action>
-                            <Action onAction={() => sessionAction(job, 'hand')}>My turn</Action>
+                            <Action onAction={() => sessionAction(job, 'hand')}>Take a turn</Action>
                             <Action onAction={() => sessionAction(job, 'stop')}>Stop</Action>
                           </>
                         )}
-                        {job.status === 'paused' && (
+                        {['paused', 'interrupted', 'failed', 'awaiting_input'].includes(
+                          job.status,
+                        ) && (
+                          <Action onAction={() => sessionAction(job, 'continue_pending')}>
+                            Continue pending work
+                          </Action>
+                        )}
+                        {job.status === 'paused' && job.calls < 40 && (
                           <Action onAction={() => sessionAction(job, 'resume')}>Resume</Action>
                         )}
-                        {job.status !== 'completed' && (
-                          <>
-                            <Action onAction={() => contribute(job, 'turn')}>Reply</Action>
-                            <Action onAction={() => contribute(job, 'inject')}>
-                              Inject context
-                            </Action>
-                          </>
-                        )}
-                        <Action onAction={() => contribute(job, 'redirect')}>Redirect</Action>
-                        <Action onAction={() => contribute(job, 'continue')}>
-                          {job.status === 'completed'
-                            ? 'Start follow-up'
-                            : job.mode === 'revise'
-                              ? 'Continue request'
-                              : 'Continue round'}
-                        </Action>
+                        <details>
+                          <summary>Discussion controls</summary>
+                          {job.status !== 'completed' && (
+                            <>
+                              <Action onAction={() => contribute(job, 'turn')}>Reply</Action>
+                              <Action onAction={() => contribute(job, 'inject')}>
+                                Add context
+                              </Action>
+                            </>
+                          )}
+                          <Action onAction={() => contribute(job, 'redirect')}>Redirect</Action>
+                          <Action onAction={() => contribute(job, 'continue')}>
+                            {job.status === 'completed'
+                              ? 'Start follow-up'
+                              : job.mode === 'revise'
+                                ? 'Continue request'
+                                : 'Continue round'}
+                          </Action>
+                        </details>
                         {job.tasks.some((t) =>
                           [
                             'awaiting_approval',
@@ -247,7 +301,8 @@ export function Scholarship({
                           <summary>Participants and model diversity</summary>
                           {job.panel.map((member, i) => (
                             <p key={member.id || i}>
-                              {member.perspective} · {member.provider} /{' '}
+                              {member.perspective} ·{' '}
+                              {job.actual_providers?.[member.id || ''] || member.provider} /{' '}
                               {job.actual_models?.[member.id || ''] || member.model}
                             </p>
                           ))}
@@ -269,40 +324,49 @@ export function Scholarship({
                   </div>
                   {tab === 'discussion' ? (
                     <>
-                      {job.turns.map((turn) => (
-                        <div className="card contribution" data-turn-id={turn.id} key={turn.id}>
-                          <strong>
-                            {turn.role}
-                            {turn.ignored ? ' · repeated contribution' : ''}
-                          </strong>
-                          <span className="stamp">{stamp(turn.at)}</span>
-                          <Markdown text={turn.text} />
-                          {turn.model && (
-                            <p className="hint">
-                              {turn.model}
-                              {turn.independent ? ' · independent initial assessment' : ''}
-                            </p>
-                          )}
-                          {turn.reply_to && <p className="hint">In reply to {turn.reply_to}</p>}
-                          <Action onAction={() => contribute(job, 'turn', turn.id)}>
-                            Challenge / reply
-                          </Action>
-                        </div>
-                      ))}
+                      {!!job.turns.length && (
+                        <details>
+                          <summary>Full discussion ({job.turns.length} turns)</summary>
+                          {job.turns.map((turn) => (
+                            <div className="card contribution" data-turn-id={turn.id} key={turn.id}>
+                              <strong>
+                                {turn.role}
+                                {turn.ignored ? ' · repeated contribution' : ''}
+                              </strong>
+                              <span className="stamp">{stamp(turn.at)}</span>
+                              <Markdown text={turn.text} />
+                              {turn.model && (
+                                <p className="hint">
+                                  {turn.model}
+                                  {turn.independent ? ' · independent initial assessment' : ''}
+                                </p>
+                              )}
+                              {turn.reply_to && <p className="hint">In reply to {turn.reply_to}</p>}
+                              <Action onAction={() => contribute(job, 'turn', turn.id)}>
+                                Challenge / reply
+                              </Action>
+                            </div>
+                          ))}
+                        </details>
+                      )}
+                      {job.answer_task && <ProtocolStatus task={job.answer_task} compact />}
                       {job.checkpoint && (
                         <div className="card checkpoint">
                           <strong>Researcher checkpoint</strong>
                           <p>{job.checkpoint.summary || 'Review the discussion.'}</p>
-                          {(['disagreements', 'missing_evidence', 'choices'] as const).map(
-                            (key) =>
-                              job.checkpoint?.[key] && (
-                                <div key={key}>
-                                  <strong>{label(key)}</strong>
-                                  {job.checkpoint[key]?.map((text, i) => (
-                                    <p key={i}>{text}</p>
-                                  ))}
-                                </div>
-                              ),
+                          {(['disagreements', 'missing_evidence', 'choices'] as const).some(
+                            (key) => job.checkpoint?.[key]?.length,
+                          ) && (
+                            <details>
+                              <summary>Review concerns and next steps</summary>
+                              {(['disagreements', 'missing_evidence', 'choices'] as const).map((key) =>
+                                job.checkpoint?.[key]?.map((text, i) => (
+                                  <p key={`${key}-${i}`}>
+                                    {key === 'missing_evidence' ? 'Needed: ' : ''}{text}
+                                  </p>
+                                )),
+                              )}
+                            </details>
                           )}
                         </div>
                       )}

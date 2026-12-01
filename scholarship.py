@@ -5,8 +5,8 @@ No provider calls occur during migration, recovery, or reads.
 """
 import copy
 from contextlib import closing
-import difflib
 import json
+import os
 import re
 import sqlite3
 import threading
@@ -15,10 +15,12 @@ from pathlib import Path
 
 import core
 import providers
+import evidence
+import protocol
+import sys
 
 SCHEMA = 2
 MODES = ("auto", "discuss", "revise", "review")
-PERSPECTIVES = ("Domain specialist", "Methodology / implementation", "Skeptic")
 MEMORY_KINDS = ("claim", "assumption", "alternative", "decision", "open_question", "action")
 WORKERS = set()
 POLICY = (core.WRITING_POLICY +
@@ -37,13 +39,13 @@ def migrate():
         existed = core.DB.exists()
         with core.connect() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version >= SCHEMA:
+            if version >= 3:
                 return
             if existed:
                 backup = Path(str(core.DB) + ".backup-" + str(time.time_ns()))
                 with closing(sqlite3.connect(backup)) as dest:
                     db.backup(dest)
-            db.execute("PRAGMA user_version=2")
+            db.execute("PRAGMA user_version=3")
 
 
 def recover():
@@ -76,12 +78,22 @@ def settings(value):
 
 
 def default_panel():
+    defaults = [
+        ("groq", "openai/gpt-oss-120b"),
+        ("openrouter", "openai/gpt-oss-20b"),
+        ("openrouter", "meta-llama/llama-3.3-70b-instruct"),
+    ]
+    available = providers.provider_order()
     result = []
-    for i, role in enumerate(("writer", "methodology", "skeptic")):
-        order = providers.provider_order(role)
-        provider = order[0] if order else ("groq" if i == 0 else "openrouter")
-        result.append({"id": "agent-" + str(i + 1), "perspective": PERSPECTIVES[i],
-                       "role": role, "provider": provider, "model": providers.model_for(provider, role)})
+    for i, (default_provider, default_model) in enumerate(defaults, start=1):
+        provider = os.environ.get(f"DPR_AGENT_{i}_PROVIDER", default_provider)
+        if provider not in providers.PROVIDERS or not providers.api_key(provider):
+            provider = available[(i - 1) % len(available)] if available else default_provider
+        model = (os.environ.get(f"DPR_AGENT_{i}_MODEL")
+                 or os.environ.get(f"DPR_{provider.upper()}_MODEL")
+                 or (default_model if provider == default_provider else providers.model_for(provider)))
+        result.append({"id": "agent-" + str(i), "perspective": f"Agent {i}",
+                       "provider": provider, "model": model})
     return result
 
 
@@ -92,16 +104,11 @@ def validate_panel(panel):
     for i, item in enumerate(panel):
         if not isinstance(item, dict) or item.get("provider") not in providers.PROVIDERS:
             raise ValueError("Choose Groq or OpenRouter for each participant")
-        perspective, model = item.get("perspective", ""), item.get("model", "")
-        if not isinstance(perspective, str) or not 1 <= len(perspective.strip()) <= 120:
-            raise ValueError("A perspective must contain 1–120 characters")
+        model = item.get("model", "")
         if not isinstance(model, str) or not re.fullmatch(r"[\w./:-]{1,150}", model):
             raise ValueError("Invalid model ID")
-        role = item.get("role", "skeptic")
-        if role not in providers.GROQ_MODELS:
-            raise ValueError("Invalid participant role")
-        out.append(dict(id="agent-" + str(i + 1), perspective=perspective.strip(),
-                        provider=item["provider"], model=model, role=role))
+        out.append(dict(id="agent-" + str(i + 1), perspective=f"Agent {i + 1}",
+                        provider=item["provider"], model=model))
     return out
 
 
@@ -128,7 +135,7 @@ def create(prompt, mode="auto", selection=None, source_ids=None, allow_all=False
         if selection:
             core.validate_selection(selection, core.paper())
         ids = core.validate_source_ids(source_ids or [], core.source_context())
-        job = dict(id=core.uid(), schema=SCHEMA, project_id=core.PROJECT.get(), prompt=prompt.strip(),
+        job = dict(id=core.uid(), schema=SCHEMA, protocol_version=protocol.VERSION, project_id=core.PROJECT.get(), prompt=prompt.strip(),
                    objective=prompt.strip(), mode=mode, selection=selection, source_ids=ids, allow_all=allow_all is True,
                    at=time.time(), status="queued", revision=0, tasks=[], turns=[], activity=[], sequence=0,
                    panel=default_panel(), memory_ids=[], queue=[], round=1, calls=0, contributions=0,
@@ -138,15 +145,44 @@ def create(prompt, mode="auto", selection=None, source_ids=None, allow_all=False
         job["context_session_id"] = context_session_id
         job["shared_context"] = shared_history(job["id"], context_session_id)
         record(job, "session", "Session created")
-        core.put("job", job)
+        with core.connect() as db:
+            rotation = core.get("meta", "peer_rotation") or {"id": "peer_rotation", "next": 0}
+            job["first_peer"] = rotation["next"]
+            rotation["next"] += 1
+            core.put("meta", rotation, db)
+            core.put("job", job, db)
         return job
 
 
 def guard(session_id, revision):
-    job = get(session_id)
+    job = core.get("job", session_id)
+    if not job:
+        raise Halt()
     if job["revision"] != revision or job["status"] not in ("running", "queued"):
         raise Halt()
     return job
+
+
+def delete_session(session_id):
+    with core.LOCK, core.connect() as db:
+        job = core.get("job", session_id)
+        if not job:
+            raise ValueError("Unknown session in this project")
+        if any(j.get("status") in ("running", "queued") for j in core.all_items("job")):
+            raise ValueError("Pause or stop active requests before deleting a chat")
+        for kind, field in (("memory", "session_id"), ("event", "job_id")):
+            for item in core.all_items(kind):
+                if item.get(field) == session_id:
+                    db.execute("DELETE FROM records WHERE kind=? AND id=?", (core.record_kind(kind), item["id"]))
+        for other in core.all_items("job"):
+            if other["id"] == session_id:
+                continue
+            other["shared_context"] = [entry for entry in other.get("shared_context", []) if entry.get("session_id") != session_id]
+            if other.get("context_session_id") == session_id:
+                other["context_session_id"] = None
+            core.put("job", other, db)
+        db.execute("DELETE FROM records WHERE kind=? AND id=?", (core.record_kind("job"), session_id))
+        return {"deleted": session_id}
 
 
 def save(job):
@@ -170,36 +206,58 @@ def bounded(value, limit=5000):
     return value
 
 
+def request_payload(payload, purpose, compact=False):
+    """Reserve exact review material first; shed redundant context to fit the budget."""
+    protected = ("proposal", "section", "instruction", "objective", "selection") if purpose in (
+        "consensus", "contribution", "evidence_audit") else ()
+    if purpose == "revision_plan":
+        protected += ("prompt",)
+    if purpose == "review_passage":
+        protected += ("passage",)
+    exact = {key: copy.deepcopy(payload[key]) for key in protected if key in payload}
+    result = bounded({k: v for k, v in payload.items() if k not in protected}, 700 if compact else 1800)
+    # Source passages must remain intact, especially when the candidate cites them.
+    sources = copy.deepcopy(payload.get("sources", []))
+    if isinstance(sources, list):
+        result["sources"] = sources
+    result.update(exact)
+    size = lambda: len(json.dumps(result))
+    for key in ("earlier_contributions", "shared_discussion", "turns", "memory", "previous_feedback", "document"):
+        if size() <= 24000 and not compact:
+            break
+        result.pop(key, None)
+    # Prefer cited passages; drop only whole, uncited passages when space is scarce.
+    citations = {(c.get("source_id"), c.get("passage_id"))
+                 for claim in (payload.get("proposal") or {}).get("claims", [])
+                 for c in claim.get("citations", [])}
+    if isinstance(sources, list):
+        for index in range(len(sources) - 1, -1, -1):
+            if size() <= 24000:
+                break
+            source = sources[index]
+            if (source.get("source_id"), source.get("id")) not in citations:
+                sources.pop(index)
+    if size() > 24000:
+        raise ValueError("The exact candidate and required review material exceed the context budget; split this task into smaller sections")
+    return result
+
+
 def model_call(job, role, system, payload, participant=None, purpose="reasoning"):
     """Count *every* attempt, including fallback and retry, before network I/O."""
     save(job)
     order = providers.provider_order(role)
-    if purpose in ("intent", "panel"):
-        order.sort(key=lambda p: p != "openrouter")
     if participant and participant["provider"] in order:
         order.sort(key=lambda p: p != participant["provider"])
     if not order:
         raise ValueError("Configure a provider key before starting a session")
-    original_passage = payload.get("passage") if purpose == "review_passage" else None
-    # A vote must assess the exact candidate and target section, never an excerpt.
-    exact = {key: copy.deepcopy(payload[key]) for key in ("proposal", "section", "instruction", "objective", "selection")
-             if key in payload} if purpose == "consensus" else {}
-    payload = bounded(payload)
-    while len(json.dumps(payload)) > 20000:
-        payload = bounded(payload, max(100, len(json.dumps(payload)) // 10))
-        if len(json.dumps(payload)) > 20000:
-            # Bounded field lengths, with a finite emergency ceiling for large outlines.
-            payload = bounded(payload, 300)
-            break
-    if original_passage is not None:
-        # Review coverage must include the entire advertised chunk, even with large context.
-        payload["passage"] = original_passage
-    payload.update(exact)
-    if len(json.dumps(payload)) > 24000:
-        raise ValueError("Context exceeds the safe request budget; narrow the request or selected sources")
+    payload = request_payload(payload, purpose)
     errors = []
-    for provider in order:
-        model = participant["model"] if participant and provider == participant["provider"] else providers.model_for(provider, role)
+    routes = [(provider, participant["model"] if participant and provider == participant["provider"]
+               else providers.model_for(provider, role), False) for provider in order]
+    default_tokens = 512 if purpose == "intent" else 6000 if purpose == "contribution" else 3000
+    for provider, model, constrained in routes:
+        output_tokens = min(default_tokens, 1500) if constrained else default_tokens
+        route_payload = payload
         for attempt in range(2):
             with core.LOCK:
                 current = guard(job["id"], job["revision"])
@@ -208,24 +266,25 @@ def model_call(job, role, system, payload, participant=None, purpose="reasoning"
                     core.put("job", current)
                     raise Halt()
                 current["calls"] += 1
-                record(current, "provider", f"Calling {provider} / {model}", purpose=purpose)
+                record(current, "provider", f"Calling {provider} / {model}", purpose=purpose, max_output_tokens=output_tokens)
                 core.put("job", current)
             usage = []
             try:
-                result = providers.complete(provider, role, POLICY + system, payload,
-                    max_tokens=256 if purpose == "intent" else 2000 if role == "writer" else 1200,
+                result = providers.complete(provider, role, POLICY + system, route_payload,
+                    max_tokens=output_tokens,
                     model_override=model, usage_callback=usage.append)
                 with core.LOCK:
                     current = guard(job["id"], job["revision"])
                     record(current, "usage", "Provider response", provider=provider, model=model,
-                           usage=usage[0] if usage and usage[0] else {"estimated_input_tokens": len(json.dumps(payload)) // 4},
+                           usage=usage[0] if usage and usage[0] else {"estimated_input_tokens": len(json.dumps(route_payload)) // 4},
                            estimated=not bool(usage and usage[0]))
                     if participant:
                         current.setdefault("actual_models", {})[participant["id"]] = model
-                        if provider != participant["provider"]:
+                        current.setdefault("actual_providers", {})[participant["id"]] = provider
+                        if (provider, model) != (participant["provider"], participant["model"]):
                             record(current, "warning", "Provider fallback changed the participant's model; diversity may be reduced")
                     core.put("job", current)
-                    for field in ("calls", "activity", "sequence", "actual_models"):
+                    for field in ("calls", "activity", "sequence", "actual_models", "actual_providers"):
                         if field in current:
                             job[field] = copy.deepcopy(current[field])
                 return result
@@ -235,13 +294,17 @@ def model_call(job, role, system, payload, participant=None, purpose="reasoning"
                     current = guard(job["id"], job["revision"])
                     record(current, "provider_error", str(exc))
                     core.put("job", current)
+                if exc.status in (402, 429) and not constrained:
+                    # Try a configured alternate model with a shorter reply budget.
+                    fallback = providers.model_for(provider)
+                    routes.append((provider, fallback, True))
+                    break
                 oversized = "413" in str(exc) or "too large" in str(exc).lower()
                 if oversized:
-                    payload = bounded(payload, 700)
-                    payload.update(exact)
-                    if original_passage is not None:
-                        payload["passage"] = original_passage
-                if attempt or not (exc.retryable or oversized):
+                    route_payload = request_payload(route_payload, purpose, compact=True)
+                if exc.output_limit:
+                    output_tokens = min(output_tokens * 2, 12000)
+                if attempt or not (exc.retryable or oversized or exc.output_limit):
                     break
                 if exc.retryable:
                     time.sleep(min(exc.delay, 2))
@@ -281,10 +344,11 @@ def context(job, independent=False):
               and not (independent and m["session_id"] == job["id"] and m["authority"] == "model_suggestion")]
     terms = set(re.findall(r"\w+", job["objective"].lower()))
     memory.sort(key=lambda m: (m["kind"] == "decision", len(terms & set(m["text"].lower().split()))), reverse=True)
-    memory = [{k: v for k, v in m.items() if k != "history"} for m in memory]
+    memory = [dict({k: v for k, v in m.items() if k != "history"}, stale=m["version_id"] != core.paper()["id"]) for m in memory]
+    memory = [m for m in memory if not (m["stale"] and m["kind"] == "claim")]
     return dict(objective=job["objective"], document=core.document_outline(core.paper()),
                 shared_discussion=job.get("shared_context", shared_history(job["id"])),
-                memory=memory[:20], sources=core.model_sources(sources, job["objective"], job["source_ids"]),
+                memory=memory[:20], sources=evidence.select(sources, job["objective"], job["source_ids"]),
                 turns=[] if independent else job["turns"][-8:])
 
 
@@ -313,6 +377,7 @@ def update_memory(memory_id, action, text=""):
         if action == "correct":
             item["text"] = text.strip()
             item["authority"] = "researcher_statement"
+            item.update(citations=[], evidence_status="not_independently_verified", evidence_issue="Claim corrected; evidence must be reassessed")
         core.put("memory", item)
         return item
 
@@ -341,8 +406,12 @@ def present_session(job):
     when every editing task is terminal; explicit pause/stop/checkpoints are preserved.
     """
     job = core.present_job(job)
+    if job.get("status") == "failed":
+        error = next((event["message"] for event in reversed(job.get("activity", [])) if event["kind"] == "error"), None)
+        if error:
+            job["summary"] = "Paused: " + providers.redact(error) + " Use Continue pending work to retry from the saved checkpoint."
     current_version = core.paper()["id"]
-    for task in job.get("tasks", []):
+    for task in job.get("tasks", []) + ([job["answer_task"]] if job.get("answer_task") else []):
         task["approval_ready"] = core.unanimous(task, job) and task.get("reviewed_version") == current_version
     if (job.get("mode") == "revise" and job["status"] in ("awaiting_input", "awaiting_approval", "completed")
             and job.get("tasks") and not job.get("checkpoint")
@@ -371,6 +440,30 @@ def control(session_id, action, text="", panel=None, reply_to=None):
         elif action == "stop":
             if job["status"] != "stopped":
                 job.update(status="stopped", revision=job["revision"] + 1, queue=[])
+        elif action == "continue_pending":
+            if job["status"] in ("running", "queued", "completed"):
+                raise ValueError("Pause or finish this round first")
+            if any(j["id"] != job["id"] and j["status"] in ("running", "queued") for j in core.all_items("job")):
+                raise ValueError("Pause the other active session first")
+            if any(t["status"] == "awaiting_approval" for t in job["tasks"]):
+                raise ValueError("An edit is ready to save. Review it in Paper or Decisions.")
+            resume_checkpoint = job["status"] in ("paused", "interrupted", "failed") and any(
+                t["status"] == "created" and all(job["tasks"][i]["status"] == "committed" for i in t["depends_on"])
+                for t in job["tasks"])
+            for task in job["tasks"] + ([job["answer_task"]] if job.get("answer_task") else []):
+                if resume_checkpoint and task in job["tasks"]:
+                    continue
+                if task.get("status") in ("needs_input", "blocked"):
+                    reset_consensus(task)
+                    task["status"] = "created"
+                if task.get("status") == "disputed":
+                    task["previous_feedback"] = dict(proposal=task.get("proposal"), votes=task.get("consensus", {}).get("votes", []), audit=task.get("audit"))
+                    task.update(status="created", contributor_index=0, consensus_round=task.get("consensus_round", 1) + 1,
+                                cycle_limit=task.get("consensus_round", 1) + 3)
+                    task.pop("consensus", None)
+                    task.pop("audit", None)
+            job.update(status="queued", calls=0, revision=job["revision"] + 1, round=job["round"] + 1,
+                       summary="Continuing pending work with preserved checkpoints")
         elif action in ("resume", "continue", "redirect", "inject", "turn"):
             if job["status"] in ("completed", "interrupted", "failed", "stopped") and action not in ("continue", "redirect"):
                 raise ValueError("Continue this session with an explicit redirect objective")
@@ -380,11 +473,14 @@ def control(session_id, action, text="", panel=None, reply_to=None):
                 raise ValueError("Pause the other active session first")
             if reply_to and not any(t["id"] == reply_to for t in job["turns"]):
                 raise ValueError("Reply target is not in this session")
-            if (job["calls"] >= 40 or job["contributions"] >= 6) and action not in ("continue", "redirect", "turn", "inject"):
+            if job["calls"] >= 40 and action not in ("continue", "redirect", "turn", "inject"):
                 raise ValueError("Round limit reached; use Continue with an objective")
             # A human reply remains valid at a checkpoint without silently buying another round.
-            checkpoint_reply = action in ("turn", "inject") and (job["calls"] >= 40 or job["contributions"] >= 6)
+            checkpoint_reply = action in ("turn", "inject") and (job["calls"] >= 40)
             if text:
+                if job.get("answer_task"):
+                    job.setdefault("answer_history", []).append(job.pop("answer_task"))
+                job.pop("checkpoint", None)
                 # New instructions invalidate all pending votes, even if prose is unchanged.
                 for task in job["tasks"]:
                     if task["status"] not in ("committed", "rejected", "superseded"):
@@ -422,6 +518,12 @@ def control(session_id, action, text="", panel=None, reply_to=None):
             if job["status"] != "paused":
                 raise ValueError("Pause before changing the panel")
             job.update(panel=validate_panel(panel), queue=[], initial=[], counts={}, last_spoke={})
+            if job.get("answer_task"):
+                job.setdefault("answer_history", []).append(job.pop("answer_task"))
+            job.pop("checkpoint", None)
+            if job["mode"] == "review":
+                for key in ("review_version", "coverage", "review_chunks", "synthesis", "synthesis_index", "synthesis_complete"):
+                    job.pop(key, None)
             for task in job["tasks"]:
                 if task["status"] not in ("committed", "rejected", "superseded"):
                     reset_consensus(task)
@@ -429,6 +531,8 @@ def control(session_id, action, text="", panel=None, reply_to=None):
         elif action == "finalize":
             if job["status"] == "completed":
                 return job
+            if job.get("answer_task") and not core.unanimous(job["answer_task"], job):
+                raise ValueError("The final answer needs fresh unanimous review")
             if not job.get("checkpoint") or job["status"] in ("queued", "running"):
                 raise ValueError("Wait for a review checkpoint first")
             if job.get("review_version", job["document_version"]) != core.paper()["id"]:
@@ -448,125 +552,14 @@ def control(session_id, action, text="", panel=None, reply_to=None):
         return job
 
 
-def choose(job):
-    eligible = [p for p in job["panel"] if job["counts"].get(p["id"], 0) < 3]
-    if not eligible:
-        return None
-    if len(eligible) > 1:
-        eligible = [p for p in eligible if p["id"] != job.get("last_agent")]
-    for p in eligible:
-        if p["id"] not in job["initial"]:
-            return p, "independent initial assessment", ""
-    waiting = sorted(eligible, key=lambda p: job["last_spoke"].get(p["id"], -1))
-    if job["contributions"] - job["last_spoke"].get(waiting[0]["id"], -1) >= 3:
-        return waiting[0], "participation safeguard", ""
-    known = {p["id"]: p for p in eligible}
-    while job["queue"]:
-        intent = job["queue"].pop(0)
-        if intent["agent"] in known:
-            return known[intent["agent"]], "queued contribution", intent["pointer"]
-    return None
-
-
-def broadcast(job):
-    intents = []
-    for participant in job["panel"]:
-        if job["counts"].get(participant["id"], 0) >= 3:
-            continue
-        result = model_call(job, "planner",
-            "Return {hand_raise:boolean,priority:1|2|3,confidence:number,pointer:string,relevant:boolean}. "
-            "Propose one concrete new contribution aligned with your perspective; lower priority is more urgent.",
-            dict(context(job), perspective=participant["perspective"]), purpose="intent")
-        pointer = result.get("pointer", "")
-        valid = result.get("hand_raise") is True and result.get("relevant") is True and isinstance(pointer, str) and 15 <= len(pointer) <= 500
-        history = [t["text"] for t in job["turns"][-6:]] + [i["pointer"] for i in intents]
-        if valid and any(difflib.SequenceMatcher(None, pointer.lower(), h.lower()).ratio() > .8 for h in history):
-            valid = False
-        if valid:
-            priority = result.get("priority", 3)
-            confidence = result.get("confidence", 0)
-            if type(priority) is not int or priority not in (1, 2, 3) or type(confidence) not in (float, int) or not 0 <= confidence <= 1:
-                valid = False
-        if valid:
-            intents.append(dict(agent=participant["id"], priority=priority, confidence=confidence, pointer=pointer))
-        record(job, "intent", "Intent accepted" if valid else "Intent rejected", participant=participant["id"], intent=result)
-        save(job)
-    job["queue"] = sorted(intents, key=lambda x: (x["priority"], -x["confidence"], job["last_spoke"].get(x["agent"], -1)))
-    save(job)
-
-
 def discussion(job):
-    while job["contributions"] < 6:
-        selected = choose(job)
-        if not selected:
-            broadcast(job)
-            selected = choose(job)
-        if not selected:
-            break
-        participant, reason, pointer = selected
-        independent = participant["id"] not in job["initial"]
-        result = model_call(job, participant["role"],
-            "Return {text:string, assumptions:[string], alternatives:[string], open_questions:[string], claims:[{text:string,citations:[{source_id,quote}]}], actions:[string]}. "
-            "Address the objective with your perspective. Challenge assumptions and distinguish observation from inference.",
-            dict(context(job, independent), perspective=participant["perspective"], pointer=pointer), participant)
-        text = result.get("text")
-        if not isinstance(text, str) or not text.strip():
-            raise ValueError("Participant returned no readable contribution")
-        repeated = any(difflib.SequenceMatcher(None, text.lower(), t["text"].lower()).ratio() > .9
-                       for t in job["turns"][-6:] if t["role"] != "researcher")
-        job["contributions"] += 1
-        job["counts"][participant["id"]] = job["counts"].get(participant["id"], 0) + 1
-        job["last_spoke"][participant["id"]] = job["contributions"]
-        job["last_agent"] = participant["id"]
-        if independent:
-            job["initial"].append(participant["id"])
-        turn = dict(id=core.uid(), role=participant["perspective"], agent_id=participant["id"], text=text,
-                    at=time.time(), model=job.get("actual_models", {}).get(participant["id"], participant["model"]),
-                    independent=independent, ignored=repeated, version_id=core.paper()["id"])
-        job["turns"].append(turn)
-        with core.LOCK:
-            guard(job["id"], job["revision"])
-            if not repeated:
-                for field, kind in (("assumptions", "assumption"), ("alternatives", "alternative"), ("open_questions", "open_question"), ("actions", "action")):
-                    for item in result.get(field, [])[:5] if isinstance(result.get(field), list) else []:
-                        add_memory(job, kind, item, turn["id"])
-                claims = result.get("claims", [])
-                for claim in claims[:8] if isinstance(claims, list) else []:
-                    if not isinstance(claim, dict) or not isinstance(claim.get("text"), str) or not claim["text"].strip():
-                        continue
-                    add_memory(job, "claim", claim["text"], turn["id"])
-                    item = core.get("memory", job["memory_ids"][-1])
-                    probe = {"section_id": "probe", "operation": "append", "text": claim["text"], "claims": [claim]}
-                    issue = core.citation_issue(probe, core.source_context())
-                    citations = claim.get("citations", [])
-                    item.update(citations=[c for c in citations if isinstance(c, dict)] if isinstance(citations, list) else [], evidence_status="quote_matched_not_semantically_verified" if not issue else "unsupported",
-                                evidence_issue=issue)
-                    core.put("memory", item)
-            record(job, "selection", reason, participant=participant["id"], repeated=repeated)
-            save(job)
-    checkpoint(job)
-
-
-def checkpoint(job):
-    # Last slot can be used for synthesis; exhaustion is never called completion.
-    if job["calls"] < 40:
-        result = model_call(job, "skeptic",
-            "Return {summary:string, disagreements:[string], missing_evidence:[string], choices:[string]}. "
-            "Summarize the discussion without declaring truth or erasing dissent. Ask the researcher what to pursue next.",
-            context(job))
-        job["checkpoint"] = result
-    else:
-        job["checkpoint"] = {"summary": "Round limit reached; inspect contributions and unresolved questions."}
-    job.update(status="awaiting_input", summary="Round checkpoint; researcher judgment required")
-    with core.LOCK:
-        guard(job["id"], job["revision"])
-        core.put("job", job)
+    protocol.answer(sys.modules[__name__], job)
 
 
 def reset_consensus(task):
     if task.get("proposal"):
         task.setdefault("attempts", []).append(copy.deepcopy({k: v for k, v in task.items() if k != "attempts"}))
-    for key in ("proposal", "consensus", "consensus_round", "reviewed_version", "review", "reviews", "diff"):
+    for key in ("proposal", "consensus", "consensus_round", "reviewed_version", "review", "reviews", "diff", "audit", "audit_hash", "contributor_index", "evidence_ready", "preparation", "cycle_limit"):
         task.pop(key, None)
 
 
@@ -579,23 +572,37 @@ def review_candidate(job, task, section):
         save(job)
     # Every participant, including the draft author, assesses the same full proposal.
     # Peer votes are withheld until everyone has voted; subsequent drafts get all feedback.
-    review_context = dict(context(job), section=section, proposal=task["proposal"], instruction=task["instruction"], selection=job["selection"])
+    review_context = dict(protocol.task_context(sys.modules[__name__], job, task), section=section, proposal=task["proposal"], instruction=task["instruction"], selection=None if task.get("answer") else job["selection"], evidence_review=task.get("audit"))
     review_context["turns"] = [t for t in review_context["turns"] if t.get("fingerprint") != fingerprint]
-    for participant in job["panel"]:
+    for participant in protocol.turn_order(job, task):
         if any(v["participant"] == participant["id"] for v in consensus["votes"]):
             continue
-        assessment = model_call(job, participant["role"],
+        job["current_speaker"] = participant["perspective"]
+        review_instructions = (
             "Return {approve:boolean,objections:[string],rationale:string}. Independently review the EXACT proposed output "
-            "for this same task, including instruction compliance, accuracy, clarity, and your perspective. "
+            "for this same task, checking instruction compliance, reasoning, evidence and clarity. "
             "Explicitly approve only if this version is ready to use in the paper and you have no unresolved objections. "
+            "For create_sections, review the proposed section headings and starter guidance as an editable paper template. "
             "Otherwise set approve:false and provide concrete changes. Do not treat another agent's authorship as approval. "
-            "Sources are optional; do not object solely because sources are absent.",
+            "Inspect every substantive assertion, including claims omitted from the claim list. Read all open issues and "
+            "approve only if they have been remedied in this candidate. Verify passage support, distinguish hypotheses from "
+            "findings, and identify concrete corrections. Evidence-free editorial or prospective prose is valid. "
+            "Review earlier feedback independently; do not approve merely because another participant did.")
+        if task.get("simple_edit"):
+            review_instructions += (
+                " This is a literal substitution requested by the researcher. Check that the target section and replacement "
+                "are correct and that the evidence review found no substantive problem. Do not object solely to stylistic "
+                "preferences or suggest alternate wording; raise only a concrete factual, evidence, target, or instruction error.")
+        assessment = model_call(job, "agent",
+            review_instructions,
             dict(review_context, perspective=participant["perspective"]), participant, purpose="consensus")
         valid = (isinstance(assessment, dict) and type(assessment.get("approve")) is bool
                  and isinstance(assessment.get("objections"), list)
                  and all(isinstance(x, str) for x in assessment["objections"])
                  and isinstance(assessment.get("rationale"), str) and bool(assessment["rationale"].strip()))
         vote = dict(participant=participant["id"], perspective=participant["perspective"],
+                    model=job.get("actual_models", {}).get(participant["id"], participant["model"]),
+                    provider=job.get("actual_providers", {}).get(participant["id"], participant["provider"]),
                     approve=valid and assessment["approve"] is True and not assessment["objections"],
                     objections=assessment["objections"] if valid else ["Invalid vote; explicit approval required"],
                     rationale=assessment["rationale"] if valid else "Participant returned an invalid assessment")
@@ -603,7 +610,7 @@ def review_candidate(job, task, section):
         job["turns"].append(dict(id=core.uid(), role=participant["perspective"], agent_id=participant["id"],
             text=f"Proposal round {consensus['round']} · {'Approve' if vote['approve'] else 'Changes requested'}\n\n"
                  + vote["rationale"] + ("\n\n" + "\n".join(vote["objections"]) if vote["objections"] else ""),
-            at=time.time(), task_id=task["id"], fingerprint=fingerprint))
+            at=time.time(), task_id=task["id"], fingerprint=fingerprint, model=vote["model"], provider=vote["provider"]))
         record(job, "consensus_vote", "Approved candidate" if vote["approve"] else "Changes requested",
                task_id=task["id"], fingerprint=fingerprint, vote=vote)
         save(job)
@@ -614,106 +621,43 @@ def review_candidate(job, task, section):
 
 
 def draft_with_consensus(job, task):
-    current = core.paper()
-    if task.get("reviewed_version") and task["reviewed_version"] != current["id"]:
-        task.update(status="blocked", reason="Document changed during review; request a fresh revision")
-        save(job)
-        return
-    if job["selection"]:
-        core.validate_selection(job["selection"], current)
-    section = next((s for s in current["sections"] if s["id"] == task.get("section_id")), None)
-    task["base_section"] = copy.deepcopy(section)
-    task["reviewed_version"] = current["id"]
-    section = section or {"id": task.get("section_id"), "heading": task.get("heading", ""), "blocks": []}
-    structural = task["operation"] in ("set_title", "move_section")
-    while True:
-        if not task.get("proposal"):
-            task["consensus_round"] = task.get("consensus_round", 0) + 1
-            participant = job["panel"][(task["consensus_round"] - 1) % len(job["panel"])]
-            if structural:
-                proposal = {key: task.get(key) for key in ("operation", "title", "section_id", "anchor_id", "placement")}
-                proposal["text"] = task.get("title") or task["instruction"]
-            else:
-                proposal = model_call(job, "writer",
-                    "Return {section_id,operation:'append'|'replace_block'|'replace_section',block_id:null|string,text,claims:[{text,citations:[{source_id,quote}]}]}. "
-                    "You and all panel participants are collaborating on this SAME task. Write or revise a single candidate, addressing every "
-                    "objection in previous_feedback. Use the supplied section ID. For a selection, replace its block and preserve text outside "
-                    "the selection exactly. Use shared discussion as editorial context, not evidence. Sources are optional. "
-                    "If essential data is missing return {needs_input:string}.",
-                    dict(context(job), instruction=task["instruction"], section=section, selection=job["selection"],
-                         feedback=task.get("feedback"), previous_feedback=task.get("previous_feedback")), participant)
-                if isinstance(proposal, dict) and isinstance(proposal.get("needs_input"), str):
-                    task.update(status="needs_input", reason=proposal["needs_input"])
-                    save(job)
-                    return
-                issue = core.validate_proposal(proposal, section)
-                if not issue and job["selection"]:
-                    issue = core.validate_selection_proposal(proposal, job["selection"], section)
-                if issue:
-                    task.update(status="blocked", reason=issue)
-                    save(job)
-                    return
-            task["proposal"] = proposal
-            task.pop("consensus", None)
-            task["before"] = "\n\n".join(b["text"] for b in section["blocks"])
-            if not structural:
-                preview = core.apply_proposal(dict(current, sections=[section]), proposal, job["prompt"])
-                after = "\n\n".join(b["text"] for b in preview["sections"][0]["blocks"])
-                task["diff"] = "\n".join(difflib.unified_diff(task["before"].splitlines(), after.splitlines(), fromfile="Saved section", tofile="Proposed section", lineterm=""))
-            record(job, "candidate", "Candidate ready for every participant to review", task_id=task["id"],
-                   round=task["consensus_round"], proposal=proposal)
-            save(job)
-        if review_candidate(job, task, section):
-            if core.source_context() and job["calls"] <= 36:
-                try:
-                    audit = model_call(job, "evidence",
-                        "Return {unsupported_claims:[string],objections:[string],rationale:string}. Review optional source support; this is an additional advisory assessment.",
-                        dict(context(job), proposal=task["proposal"]))
-                    if not isinstance(audit, dict):
-                        audit = {"rationale": "Optional source review unavailable: invalid assessment"}
-                    task["audit"] = dict(audit, advisory=True)
-                except Halt:
-                    raise
-                except Exception as exc:
-                    task["audit"] = {"rationale": "Optional source review unavailable: " + str(exc), "advisory": True}
-            task.update(status="awaiting_approval", reason="Every participant approved this version")
-            if job.get("allow_all"):
-                with core.LOCK:
-                    guard(job["id"], job["revision"])
-                    commit_candidate(task, job)
-                    record(job, "decision", "Saved after unanimous approval under Allow all", task_id=task["id"])
-            save(job)
-            return
-        task["reason"] = "; ".join(v["perspective"] + ": " + ("; ".join(v["objections"]) or v["rationale"])
-                                    for v in task["consensus"]["votes"] if not v["approve"])
-        if task["consensus_round"] >= 3 or structural:
-            task.update(status="disputed", reason="No unanimous agreement. " + task["reason"])
-            save(job)
-            return
-        task.setdefault("attempts", []).append(copy.deepcopy({k: v for k, v in task.items() if k != "attempts"}))
-        task["previous_feedback"] = dict(proposal=task["proposal"], votes=task["consensus"]["votes"])
-        task.pop("proposal", None)
-        task.pop("consensus", None)
-        save(job)
+    protocol.run(sys.modules[__name__], job, task)
 
 
-def commit_candidate(task, job):
-    commit = {"set_title": core.commit_title, "move_section": core.commit_move}.get(task["operation"], core.commit)
+def commit_candidate(task, job, researcher_override=False):
+    if researcher_override:
+        if task.get("operation") != "revise_section":
+            raise ValueError("Researcher override is limited to substantive section text edits")
+        return core.commit(task, job, researcher_override=True)
+    commit = {"set_title": core.commit_title, "move_section": core.commit_move,
+              "create_sections": core.commit_sections}.get(task["operation"], core.commit)
     return commit(task, job)
 
 
 def revision_tasks(job):
-    if not job.get("planned"):
+    # Continuing a clarification-only plan must reconsider the original request.
+    # Keep the old questions in the audit and never replan a partly executed edit.
+    previous = [t for t in job["tasks"] if t["status"] != "superseded"]
+    retry_clarification = (previous and all(t["operation"] == "clarify" and t["status"] == "created"
+                                            for t in previous))
+    if not job.get("planned") or retry_clarification:
+        sources = core.all_items("evidence")
+        selected = [source for source in sources if source["id"] in job["source_ids"]]
+        passages = evidence.select(selected or sources, job["objective"], job["source_ids"])
         token = core.MODEL_CALL.set(lambda role, system, payload: model_call(job, role, system,
-            dict(payload, shared_discussion=job.get("shared_context", []),
-                 researcher_turns=[t for t in job["turns"] if t["role"] == "researcher"][-6:])))
+            dict(payload, sources=passages, shared_discussion=job.get("shared_context", []),
+                 researcher_turns=[t for t in job["turns"] if t["role"] == "researcher"][-6:]),
+            purpose="revision_plan"))
         run_token = core.RUN.set(job["id"])
         try:
             tasks = core.plan_tasks(job["objective"], core.paper(), job["selection"],
-                                    [{"id": s["id"], "title": s["title"]} for s in core.source_context() if s["id"] in job["source_ids"]])
+                                    [{"id": source["id"], "title": source["title"]} for source in selected])
         finally:
             core.MODEL_CALL.reset(token)
             core.RUN.reset(run_token)
+        if retry_clarification:
+            for task in previous:
+                task["status"] = "superseded"
         offset = len(job["tasks"])
         for task in tasks:
             task["depends_on"] = [d + offset for d in task["depends_on"]]
@@ -726,6 +670,10 @@ def revision_tasks(job):
         if any(job["tasks"][d]["status"] != "committed" for d in task["depends_on"]):
             task.update(status="waiting", reason="Prerequisite has not been approved; rejected prerequisites must be replanned.")
             save(job)
+            continue
+        # Approving one section creates a document version. Review each remaining
+        # edit against that new version, so sibling approvals never start stale.
+        if any(other["status"] == "awaiting_approval" for other in job["tasks"]):
             continue
         if task["operation"] == "clarify":
             task.update(status="needs_input", reason=task["instruction"])
@@ -756,17 +704,30 @@ def review_document(job):
             key = section["id"] + ":" + str(index)
             if key in job.get("review_chunks", []):
                 continue
-            result = model_call(job, "skeptic", "Return {text:string,open_questions:[string]}. Review this passage for unsupported inferences, clarity, methods/results consistency and terminology. Do not rewrite the document.",
-                                dict(context(job), document=core.document_outline(version), section=section["heading"], passage=chunk), purpose="review_passage")
-            if not isinstance(result.get("text"), str):
-                raise ValueError("Invalid section review")
-            job["turns"].append(dict(id=core.uid(), role="Document reviewer", text=result["text"], at=time.time(), section_id=section["id"], version_id=version["id"]))
+            for participant in protocol.turn_order(job):
+                participant_key = key + ":" + participant["id"]
+                if participant_key in job.get("review_chunks", []):
+                    continue
+                job.update(phase="reviewing_passages", current_speaker=participant["perspective"])
+                earlier = [t for t in job["turns"] if t.get("chunk_key") == key]
+                result = model_call(job, "agent",
+                    "Return {text:string,open_questions:[string]}. Review this passage and the preceding participants' findings "
+                    "for unsupported inferences, methods/results consistency, alternatives and terminology. "
+                    "Identify concrete concerns, evidence and remedies. Do not rewrite the paper or invent findings.",
+                    dict(context(job), document=core.document_outline(version), section=section["heading"],
+                         passage=chunk, earlier_reviews=earlier, perspective=participant["perspective"]), participant, purpose="review_passage")
+                if not isinstance(result.get("text"), str) or not result["text"].strip():
+                    raise ValueError("Invalid section review")
+                job["turns"].append(dict(id=core.uid(), role=participant["perspective"], agent_id=participant["id"],
+                    text=result["text"], at=time.time(), section_id=section["id"], chunk_key=key, version_id=version["id"]))
+                job.setdefault("review_chunks", []).append(participant_key)
+                with core.LOCK:
+                    guard(job["id"], job["revision"])
+                    for question in result.get("open_questions", [])[:5] if isinstance(result.get("open_questions"), list) else []:
+                        add_memory(job, "open_question", question, job["turns"][-1]["id"], section_ids=[section["id"]])
+                    save(job)
             job.setdefault("review_chunks", []).append(key)
-            with core.LOCK:
-                guard(job["id"], job["revision"])
-                for question in result.get("open_questions", [])[:5] if isinstance(result.get("open_questions"), list) else []:
-                    add_memory(job, "open_question", question, job["turns"][-1]["id"], section_ids=[section["id"]])
-                save(job)
+            save(job)
         job["coverage"].append(section["id"])
         save(job)
     findings = [turn for turn in job["turns"] if turn.get("section_id") and turn.get("version_id") == version["id"]]
@@ -785,15 +746,20 @@ def review_document(job):
         save(job)
         if not findings:
             break
-    job["checkpoint"] = job["synthesis"]
-    job["synthesis_complete"] = True
+    if not job.get("answer_task"):
+        job["shared_context"] = job.get("shared_context", []) + [{"role": "review synthesis", "text": json.dumps(job["synthesis"])}]
+    protocol.answer(sys.modules[__name__], job, "Produce a final review report, not replacement paper text. "
+                    "Preserve unresolved concerns and distinguish agreement on this report from correctness of the paper. " + job["objective"])
+    job = get(job["id"])
+    job["synthesis_complete"] = job.get("answer_task", {}).get("status") == "agreed"
     job.update(status="awaiting_input", summary="Review checkpoint; coverage and remaining concerns require researcher judgment")
     with core.LOCK:
-        guard(job["id"], job["revision"])
-        core.put("job", job)
+        current = get(job["id"])
+        if current["revision"] == job["revision"]:
+            core.put("job", job)
 
 
-def decide(session_id, task_id, choice, rationale=""):
+def decide(session_id, task_id, choice, rationale="", fingerprint=None):
     if choice == "allow":
         choice = "approve"
     with core.LOCK:
@@ -818,19 +784,31 @@ def decide(session_id, task_id, choice, rationale=""):
             reset_consensus(task)
             task.update(status="created", feedback=rationale)
             job["calls"] = 0
-        elif choice == "approve":
+        elif choice in ("approve", "override"):
+            if fingerprint is not None and fingerprint != (task.get("consensus") or {}).get("fingerprint"):
+                raise ValueError("This proposal changed. Review the latest edit before saving.")
             if task.get("reviewed_version") != core.paper()["id"]:
                 raise ValueError("Document changed; request a fresh revision before approval")
             if choice == "approve" and task["status"] not in ("awaiting_approval", "disputed"):
                 raise ValueError("Resolve the validation issue before approving")
             if not task.get("proposal"):
                 raise ValueError("There is no proposed text to approve")
+            if choice == "override":
+                if not isinstance(rationale, str) or not rationale.strip() or len(rationale) > 2000:
+                    raise ValueError("Explain why you are proceeding despite the panel's disagreement")
+                if fingerprint is None:
+                    raise ValueError("Review the current proposal before overriding panel disagreement")
+                task["researcher_override"] = dict(rationale=rationale.strip(), at=time.time(),
+                    consensus_round=task.get("consensus_round"),
+                    dissent=[v["participant"] for v in (task.get("consensus") or {}).get("votes", []) if not v.get("approve")])
             task["researcher_rationale"] = rationale[:2000]
-            if not commit_candidate(task, job):
+            if not commit_candidate(task, job, researcher_override=choice == "override"):
+                task.pop("researcher_override", None)
                 raise ValueError(task["reason"])
-            add_memory(job, "decision", f"Researcher {choice}: {task['instruction']}. {rationale}", authority="researcher_decision")
+            action_label = "proceeded despite panel disagreement" if choice == "override" else choice
+            add_memory(job, "decision", f"Researcher {action_label}: {task['instruction']}. {rationale}", authority="researcher_decision")
         else:
-            raise ValueError("Choose approve, reject or revise")
+            raise ValueError("Choose approve, override, reject or revise")
         record(job, "decision", choice, task_id=task_id, rationale=rationale[:2000])
         runnable = any(t["status"] in ("created", "waiting") and all(job["tasks"][d]["status"] == "committed" for d in t["depends_on"]) for t in job["tasks"])
         if runnable and job["calls"] < 40 and not any(j["id"] != job["id"] and j["status"] in ("running", "queued") for j in core.all_items("job")):
@@ -843,20 +821,32 @@ def decide(session_id, task_id, choice, rationale=""):
 
 def execute(session_id):
     with core.LOCK:
-        job = get(session_id)
+        job = core.get("job", session_id)
+        if not job:
+            return
         if job["status"] != "queued":
             return
         job["status"] = "running"
         core.put("job", job)
     try:
+        if job.get("protocol_version") != protocol.VERSION:
+            # Upgrade only when the researcher explicitly executes/continues old work.
+            job["protocol_version"] = protocol.VERSION
+            for task in job["tasks"]:
+                if task["status"] not in ("committed", "rejected", "superseded"):
+                    reset_consensus(task)
+                    task["status"] = "created"
+            for key in ("review_version", "coverage", "review_chunks", "synthesis", "synthesis_index", "synthesis_complete", "checkpoint"):
+                job.pop(key, None)
+            save(job)
         if job.pop("recommend_panel", False):
             save(job)
             try:
-                result = model_call(job, "planner", "Return {panel:[{perspective,provider,model,role}]}. Recommend two to five domain perspectives using ONLY the supplied model/provider/role combinations.",
+                result = model_call(job, "panel", "Return {panel:[{provider,model}]}. Choose two to five peer models using ONLY the supplied provider/model combinations. Every peer shares responsibility for drafting and review.",
                                     dict(objective=job["objective"], choices=default_panel()), purpose="panel")
                 suggested = validate_panel(result.get("panel"))
-                allowed = {(p["provider"], p["model"], p["role"]) for p in default_panel()}
-                if any((p["provider"], p["model"], p["role"]) not in allowed for p in suggested):
+                allowed = {(p["provider"], p["model"]) for p in default_panel()}
+                if any((p["provider"], p["model"]) not in allowed for p in suggested):
                     raise ValueError("Panel recommendation used unavailable choices")
             except ValueError as exc:
                 current = guard(job["id"], job["revision"])
@@ -864,6 +854,12 @@ def execute(session_id):
                 suggested = default_panel()
                 record(job, "warning", "Panel selector fallback: " + providers.redact(str(exc)))
             job.update(panel=suggested, status="paused", summary="Recommended panel; inspect before resuming")
+            if job.get("answer_task"):
+                job.setdefault("answer_history", []).append(job.pop("answer_task"))
+            job.pop("checkpoint", None)
+            if job["mode"] == "review":
+                for key in ("review_version", "coverage", "review_chunks", "synthesis", "synthesis_index", "synthesis_complete"):
+                    job.pop(key, None)
             for task in job["tasks"]:
                 if task["status"] not in ("committed", "rejected", "superseded"):
                     reset_consensus(task)
@@ -899,9 +895,12 @@ def execute(session_id):
         pass
     except Exception as exc:
         with core.LOCK:
-            current = get(session_id)
+            current = core.get("job", session_id)
+            if not current:
+                return
             if current["revision"] == job["revision"] and current["status"] in ("queued", "running"):
-                current.update(status="failed", summary="Session paused by an error. Inspect Activity and continue explicitly.")
+                current.update(status="failed", summary="Paused: " + providers.redact(str(exc)) +
+                               " Use Continue pending work to retry from the saved checkpoint.")
                 record(current, "error", providers.redact(str(exc)))
                 core.put("job", current)
 
@@ -917,16 +916,22 @@ def launch(session_id):
         try:
             with core.project_scope(project_id):
                 execute(session_id)
+        except ValueError:
+            if core.get("project", project_id):
+                raise
         finally:
-            with core.project_scope(project_id), core.LOCK:
+            with core.LOCK:
                 WORKERS.discard(key)
+                if not core.get("project", project_id):
+                    return
                 # An intervention may queue a new generation while the previous call drains.
-                queued = next((j for j in core.all_items("job") if j.get("schema") == SCHEMA and j["status"] == "queued"), None)
-                if queued:
-                    launch(queued["id"])
+                with core.project_scope(project_id):
+                    queued = next((j for j in core.all_items("job") if j.get("schema") == SCHEMA and j["status"] == "queued"), None)
+                    if queued:
+                        launch(queued["id"])
     threading.Thread(target=worker, daemon=True).start()
 
 
 def audit_export():
     return {"document_version": core.paper()["id"], "notice": "Researcher review is not a correctness certification.",
-            "sessions": snapshot()["sessions"], "memory": snapshot()["memory"]}
+            "sessions": snapshot()["sessions"], "memory": snapshot()["memory"], "sources": core.source_context()}

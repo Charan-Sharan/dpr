@@ -1,3 +1,4 @@
+import { ProtocolStatus } from './ProtocolStatus'
 import { useState, type ReactNode } from 'react'
 import { useUserDialog } from '@/hooks/useUserDialog'
 import { Button } from './ui/button'
@@ -81,11 +82,7 @@ export function LegacyDecision({ job, task, mutate }: { job: Job; task: Task; mu
         </>
       )}
       {task.audit && (
-        <DecisionSection
-          title="Source review (optional)"
-          text={task.audit.rationale}
-          kind="audit"
-        />
+        <DecisionSection title="Source review" text={task.audit.rationale} kind="audit" />
       )}
       {task.proposal && ['awaiting_approval', 'disputed'].includes(task.status) && (
         <div className="decision-actions">
@@ -159,6 +156,25 @@ export function Proposal({
   inspect: (source: string, prefix?: string) => Promise<void>
 }) {
   const { requestInput, dialog } = useUserDialog(job.id)
+  const overrideEligible = () => {
+    const text = task.proposal?.text || ''
+    const body = text.replace(/^\s{0,3}#{1,6}\s+.*$/gm, '').trim()
+    const votes = task.consensus?.votes || []
+    const panelIds = job.panel.map((member) => member.id).filter(Boolean)
+    return (
+      task.status === 'disputed' &&
+      ['append', 'replace_block', 'replace_section'].includes(task.operation || '') &&
+      !!body &&
+      !!task.consensus?.fingerprint &&
+      !!task.audit &&
+      votes.length === panelIds.length &&
+      new Set(votes.map((vote) => vote.participant)).size === panelIds.length &&
+      !task.issues?.some((issue) => issue.status === 'open' && issue.origin !== 'participant') &&
+      !task.audit?.unsupported_claims?.length &&
+      !task.audit?.objections?.length &&
+      !task.audit?.diagnostics?.length
+    )
+  }
   async function decide(choice: string) {
     let rationale = ''
     if (choice === 'revise') {
@@ -173,14 +189,36 @@ export function Proposal({
         })) || ''
       if (!rationale.trim()) return
     }
-    await mutate(`/api/sessions/${job.id}/decide`, { task_id: task.id, choice, rationale })
+    if (choice === 'override') {
+      rationale =
+        (await requestInput({
+          title: 'Proceed despite disagreement?',
+          description:
+            'The panel did not unanimously approve this version. It will be saved as your decision, not as agent agreement. Explain why you accept the remaining disagreement.',
+          label: 'Your reason',
+          multiline: true,
+          maxLength: 2000,
+          confirmLabel: 'Proceed with edit',
+        })) || ''
+      if (!rationale.trim()) return
+    }
+    await mutate(`/api/sessions/${job.id}/decide`, {
+      task_id: task.id,
+      choice,
+      rationale,
+      ...(task.consensus?.fingerprint ? { fingerprint: task.consensus.fingerprint } : {}),
+    })
   }
   const disabled = ['queued', 'running'].includes(job.status)
   return (
     <div className="card" data-task-id={task.id}>
       {dialog}
+      {(task.base_section?.heading || task.heading) && (
+        <p>Target section: {task.base_section?.heading || task.heading}</p>
+      )}
       <strong>{task.instruction}</strong>
       <p>{label(task.status)}</p>
+      <ProtocolStatus task={task} />
       {task.proposal && !task.consensus && task.status === 'awaiting_approval' && (
         <p>This proposal needs a fresh unanimous review. Choose Request revision.</p>
       )}
@@ -225,6 +263,12 @@ export function Proposal({
           kind="review"
         />
       )}
+      {task.researcher_override && (
+        <div className="card warning" role="status">
+          <strong>Saved by your decision despite agent disagreement</strong>
+          <p>{task.researcher_override.rationale}</p>
+        </div>
+      )}
       {task.proposal && (
         <>
           <details>
@@ -247,11 +291,7 @@ export function Proposal({
             <DecisionSection title="Review" text={task.review.rationale} kind="review" />
           )}
           {task.audit && (
-            <DecisionSection
-              title="Source review (optional)"
-              text={task.audit.rationale}
-              kind="audit"
-            />
+            <DecisionSection title="Source review" text={task.audit.rationale} kind="audit" />
           )}
           {(Array.isArray(task.proposal.claims) ? task.proposal.claims : []).flatMap((claim, i) =>
             (Array.isArray(claim?.citations) ? claim.citations : [])
@@ -283,6 +323,11 @@ export function Proposal({
           <Action disabled={disabled} onAction={() => decide('revise')}>
             Request revision
           </Action>
+          {overrideEligible() && (
+            <Action disabled={disabled} onAction={() => decide('override')}>
+              Proceed despite disagreement
+            </Action>
+          )}
           <Action disabled={disabled} onAction={() => decide('reject')}>
             Reject
           </Action>

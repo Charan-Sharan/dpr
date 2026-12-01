@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 import providers
+import evidence
 
 providers.load_env()
 DB = Path(os.environ.get("DPR_DB", Path(__file__).with_name("workspace.sqlite3")))
@@ -24,12 +25,12 @@ MODEL_CALL = ContextVar("model_call", default=None)
 
 def record_kind(kind):
     # Keep legacy records in place: the original workspace becomes the default project.
-    return kind if kind == "project" or PROJECT.get() == "default" else PROJECT.get() + ":" + kind
+    return kind if kind in ("project", "deleted_project") or PROJECT.get() == "default" else PROJECT.get() + ":" + kind
 
 
 def ensure_projects():
     with LOCK:
-        if not get("project", "default"):
+        if not all_items("project"):
             put("project", {"id": "default", "name": "My first project", "at": time.time()})
 
 
@@ -63,6 +64,28 @@ def create_project(name):
     return item
 
 
+def delete_project():
+    """Delete the selected project atomically; always leave a navigable workspace."""
+    project_id = PROJECT.get()
+    with LOCK, connect() as db:
+        if any(j.get("status") in ("running", "queued") for j in all_items("job")):
+            raise ValueError("Pause or stop active requests before deleting this project")
+        if not get("project", project_id):
+            raise ValueError("Unknown project")
+        if project_id == "default":
+            db.execute("DELETE FROM records WHERE kind NOT IN ('project', 'deleted_project') AND instr(kind, ':') = 0")
+        else:
+            prefix = project_id + ":"
+            db.execute("DELETE FROM records WHERE substr(kind, 1, ?) = ?", (len(prefix), prefix))
+        db.execute("DELETE FROM records WHERE kind='project' AND id=?", (project_id,))
+        put("deleted_project", {"id": project_id, "at": time.time()}, db)
+        remaining = db.execute("SELECT id FROM records WHERE kind='project' ORDER BY rowid LIMIT 1").fetchone()
+        next_id = remaining["id"] if remaining else uid()
+        if not remaining:
+            put("project", {"id": next_id, "name": "My first project", "at": time.time()}, db)
+        return {"deleted": project_id, "next_project": next_id}
+
+
 def uid():
     return uuid.uuid4().hex[:12]
 
@@ -90,6 +113,9 @@ def put(kind, item, db=None):
         with LOCK, connect() as conn:
             put(kind, item, conn)
         return
+    if kind not in ("project", "deleted_project") and db.execute(
+            "SELECT 1 FROM records WHERE kind='deleted_project' AND id=?", (PROJECT.get(),)).fetchone():
+        raise ValueError("Unknown project")
     db.execute("INSERT INTO records VALUES (?,?,?) ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data",
                (record_kind(kind), item["id"], json.dumps(item)))
 
@@ -311,9 +337,9 @@ def plan_tasks(prompt, version, selection=None, selected_sources=None):
         direct = task_for_move(prompt, version)
         if direct is not None:
             return direct
-    data = llm("planner", "Break the user's instruction into independently commit-able tasks. Inquiry alone must never edit the paper. "
-               "Return {tasks:[{operation:'set_title'|'revise_section'|'inquiry'|'clarify', title:null|string, "
-               "section_id:null|string, heading:null|string, instruction:string, depends_on:[], change_requested:boolean}]}. "
+    system = ("Break the user's instruction into independently commit-able tasks. Inquiry alone must never edit the paper. "
+               "Return {tasks:[{operation:'set_title'|'create_sections'|'revise_section'|'inquiry'|'clarify', title:null|string, "
+               "section_id:null|string, heading:null|string, headings:[string], instruction:string, depends_on:[], change_requested:boolean}]}. "
                "depends_on contains zero-based indices of earlier tasks. "
                "Use set_title to update the document title, with the exact requested title in title, section_id:null, "
                "change_requested:true. Never put a title into a section. "
@@ -322,14 +348,65 @@ def plan_tasks(prompt, version, selection=None, selected_sources=None):
                "A title-only request must not create sections or write an abstract unless requested. "
                "Resolve references such as 'update the title' using recent user requests and the document. "
                "If a title was already provided there, use it instead of asking again. "
+               "Use supplied source passages as reference material. When the requested records are supplied, plan the review. "
+               "If particular evidence is missing, identify the missing detail. "
                "Use clarify only when necessary information cannot be found in that context; instruction must be a specific question. "
                "For an abstract request with only a topic/title, plan a provisional scope-based abstract without invented findings. "
+               "For a starter template or an outline of an entire research paper, use create_sections once with the "
+               "ordered document headings, section_id:null. Do not write an Outline section containing a list unless "
+               "the author explicitly asks for that kind of section. Keep the existing title unless a change was requested. "
+               "For a multi-section edit create one task per target with its own instruction and section ID. "
                "Use existing section IDs; for a requested NEW section set section_id:null and heading to its name. "
                "If a new section was requested after or before another section, keep that requested placement. "
                "Inquiry can use section_id:null. A selection limits edits to that exact passage. "
-               "Do not invent a requested document change. Preserve the human's judgment; distinguish inquiry from editing.",
-               {"prompt": prompt, "document": document_outline(version), "selection": selection,
-                "selected_sources": selected_sources or [], "recent_requests": request_context()})
+               "A request to review pasted text and show a corrected version in the answer is one inquiry unless the "
+               "user also asks to change the saved paper. Source references do not imply a new section. "
+               "Do not invent a requested document change. Preserve the human's judgment; distinguish inquiry from editing.")
+    payload = {"prompt": prompt, "document": document_outline(version), "selection": selection,
+               "selected_sources": selected_sources or [], "recent_requests": request_context()}
+    for attempt in range(2):
+        data = llm("planner", system, payload)
+        tasks = data.get("tasks")
+        if selection is None and isinstance(tasks, list) and len(tasks) == 1:
+            task = tasks[0]
+            if (isinstance(task, dict) and task.get("operation") == "revise_section"
+                    and isinstance(task.get("heading"), str)
+                    and section_name(task["heading"]) in ("outline", "template")
+                    and re.search(r"\b(?:outline|template)\b", prompt, re.I)
+                    and re.search(r"\b(?:research paper|manuscript|research work)\b", prompt, re.I)
+                    and not re.search(r"\b(?:outline|template) section\b|\b(?:add|insert|replace|update)\b|\b(?:with|including|include|only|using)\b", prompt, re.I)):
+                data = {"tasks": [{"operation": "create_sections", "headings": list(STARTER_SECTIONS),
+                                   "instruction": "Create the research paper template"}]}
+        try:
+            return validate_plan(data, prompt, version, selection)
+        except MissingSectionTarget:
+            if attempt:
+                return validate_plan({"tasks": [{"operation": "clarify", "instruction":
+                    "Would you like the corrected text in a discussion reply, or applied to a named section of the paper?"}]},
+                    prompt, version, selection)
+            payload = dict(payload, correction="Your plan included a section edit without a target. Replan the entire "
+                           "request. For a review and suggested wording, return one inquiry. For an explicit edit, "
+                           "use the saved section ID or the heading the author requested. If ambiguous, ask for clarification.")
+
+
+class MissingSectionTarget(ValueError):
+    pass
+
+
+STARTER_SECTIONS = {
+    "Abstract": "Summarize the research question, approach, and contributions. Add findings once available.",
+    "Keywords": "List the main topics that someone would search for to find this work.",
+    "Introduction": "Introduce the problem, motivation, research questions, and intended contributions.",
+    "Related Work": "Summarize relevant research, cite original sources, and identify the gap this work addresses.",
+    "Methodology": "Describe the study design, data collection, and analysis methods.",
+    "Results": "Report the findings after collecting and analyzing the data.",
+    "Discussion": "Interpret the findings and describe limitations and alternative explanations.",
+    "Conclusion": "Summarize what the study established and identify open questions.",
+    "References": "Add the sources cited in the paper.",
+}
+
+
+def validate_plan(data, prompt, version, selection):
     tasks = data.get("tasks", [])
     if not isinstance(tasks, list) or not tasks or len(tasks) > 12:
         raise ValueError("Planner returned an invalid task list")
@@ -344,20 +421,27 @@ def plan_tasks(prompt, version, selection=None, selected_sources=None):
         if not isinstance(task.get("instruction"), str) or not task["instruction"].strip():
             raise ValueError("Planner returned a task without an instruction")
         operation = task.get("operation", "revise_section" if task.get("change_requested") is True else "inquiry")
-        if operation not in ("set_title", "revise_section", "inquiry", "clarify"):
+        if operation not in ("set_title", "create_sections", "revise_section", "inquiry", "clarify"):
             raise ValueError("Planner returned an unsupported task operation")
-        change_requested = operation in ("set_title", "revise_section")
+        change_requested = operation in ("set_title", "create_sections", "revise_section")
         if operation == "set_title":
             validate_title(task.get("title"))
             if task.get("section_id") is not None:
                 raise ValueError("Title changes cannot target a section")
+        if operation == "create_sections":
+            headings = task.get("headings")
+            if (task.get("section_id") is not None or not isinstance(headings, list)
+                    or not 1 <= len(headings) <= 24 or any(
+                        not isinstance(heading, str) or not re.fullmatch(r"[^#\s][^\r\n]{0,119}", heading.strip())
+                        or not section_name(heading) for heading in headings)):
+                raise ValueError("Provide an ordered list of short section headings")
         new_section = task.get("section_id") is None and operation == "revise_section"
         if task.get("section_id") is not None and task["section_id"] not in ids:
             raise ValueError("Planner selected an unknown section")
         if new_section and (not isinstance(task.get("heading"), str) or not task["heading"].strip()):
-            raise ValueError("A new section needs a heading")
+            raise MissingSectionTarget("A new section needs a heading")
         placement, anchor_id = requested_placement(prompt, version["sections"]) if new_section else (None, None)
-        if selection and change_requested and (operation == "set_title" or task.get("section_id") != selection["section_id"]):
+        if selection and change_requested and (operation != "revise_section" or task.get("section_id") != selection["section_id"]):
             raise ValueError("Revision must target the selected passage")
         deps = task.get("depends_on", [])
         if not isinstance(deps, list) or any(type(d) is not int or d < 0 or d >= index for d in deps):
@@ -368,7 +452,46 @@ def plan_tasks(prompt, version, selection=None, selected_sources=None):
                        "placement": placement, "anchor_id": anchor_id,
                        "depends_on": deps, "change_requested": change_requested,
                        "status": "created"})
+        if operation == "create_sections":
+            result[-1]["headings"] = [heading.strip() for heading in headings]
     return result
+
+
+def section_template(task, current):
+    existing = {section_name(section["heading"]) for section in current["sections"]}
+    notes = {section_name(heading): note for heading, note in STARTER_SECTIONS.items()}
+    sections = []
+    for heading in task["headings"]:
+        name = section_name(heading)
+        if name not in existing:
+            sections.append({"heading": heading, "text": notes.get(name, "")})
+            existing.add(name)
+    return {
+        "operation": "create_sections",
+        "sections": sections,
+        "text": "\n\n".join(f"## {section['heading']}\n\n{section['text']}".rstrip() for section in sections),
+    }
+
+
+def commit_sections(task, job):
+    with LOCK, connect() as db:
+        require_consensus(task, job)
+        current = paper()
+        proposal = section_template(task, current)
+        if proposal != task["proposal"]:
+            raise ValueError("The section template changed. Request a fresh review.")
+        sections = []
+        for item in proposal["sections"]:
+            blocks = [{"id": uid(), "type": "paragraph", "text": item["text"], "claims": []}] if item["text"] else []
+            sections.append({"id": uid(), "heading": item["heading"], "blocks": blocks})
+        if sections:
+            current = dict(current, id=uid(), number=current["number"] + 1, parent=current["id"],
+                           at=time.time(), prompt=job["prompt"], sections=current["sections"] + sections)
+            put("version", current, db)
+            put("meta", {"id": "current", "version": current["id"]}, db)
+        task.update(status="committed", version=current["id"], changed=bool(sections))
+        put("job", job, db)
+    return True
 
 
 def validate_title(title):
@@ -485,7 +608,8 @@ def proposal_fingerprint(task, job):
     candidate = {key: task.get(key) for key in (
         "proposal", "reviewed_version", "instruction", "operation", "section_id",
         "heading", "new_section", "placement", "anchor_id", "title")}
-    candidate.update(panel=job.get("panel"), objective=job.get("objective"), selection=job.get("selection"))
+    candidate.update(panel=job.get("panel"), objective=job.get("objective"), selection=job.get("selection"),
+                     protocol_version=task.get("protocol_version"), evidence_snapshot=task.get("evidence_snapshot"))
     return hashlib.sha256(json.dumps(candidate, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
@@ -494,26 +618,65 @@ def unanimous(task, job):
     panel = job.get("panel", [])
     votes = consensus.get("votes", [])
     ids = {p["id"] for p in panel}
-    return (len(ids) >= 2 and len(votes) == len(ids)
+    return (task.get("protocol_version") == 1
+            and task.get("evidence_snapshot") == evidence.snapshot(source_context())
+            and isinstance(task.get("audit"), dict) and not task["audit"].get("unsupported_claims")
+            and not task["audit"].get("objections") and not task["audit"].get("diagnostics")
+            and len(ids) >= 2 and len(votes) == len(ids)
             and {v.get("participant") for v in votes} == ids
             and consensus.get("fingerprint") == proposal_fingerprint(task, job)
             and all(v.get("approve") is True and v.get("objections") == []
                     and isinstance(v.get("rationale"), str) and v["rationale"].strip() for v in votes))
 
 
-def require_consensus(task, job):
+def researcher_override_eligible(task, job):
+    """Allow a scholar to resolve peer disagreement only after a complete, clean review."""
+    if task.get("status") != "disputed" or task.get("operation") != "revise_section":
+        return False
+    proposal = task.get("proposal") or {}
+    if proposal.get("operation") not in ("append", "replace_block", "replace_section"):
+        return False
+    text = proposal.get("text", "")
+    body = re.sub(r"(?m)^\s{0,3}#{1,6}\s+.*$", "", text).strip() if isinstance(text, str) else ""
+    audit = task.get("audit") or {}
+    consensus = task.get("consensus") or {}
+    votes = consensus.get("votes", [])
+    panel_ids = {p.get("id") for p in job.get("panel", [])}
+    open_evidence_issues = any(i.get("status") == "open" and i.get("origin") == "evidence"
+                               for i in task.get("issues", []))
+    complete_votes = (len(panel_ids) >= 2 and len(votes) == len(panel_ids)
+                      and {v.get("participant") for v in votes} == panel_ids
+                      and all(isinstance(v.get("rationale"), str) and v["rationale"].strip() for v in votes))
+    return (bool(body) and task.get("protocol_version") == 1
+            and task.get("reviewed_version") == paper()["id"]
+            and task.get("evidence_snapshot") == evidence.snapshot(source_context())
+            and isinstance(task.get("audit"), dict)
+            and not audit.get("unsupported_claims") and not audit.get("objections") and not audit.get("diagnostics")
+            and not open_evidence_issues and complete_votes
+            and consensus.get("fingerprint") == proposal_fingerprint(task, job))
+
+
+def require_consensus(task, job, researcher_override=False):
     # Historical legacy runs are retained for audit; the API no longer executes them.
     if job.get("schema") != 2:
         return
+    if task.get("protocol_version") != 1:
+        raise ValueError("Earlier protocol proposal: request a fresh evidence-informed revision")
     if task.get("reviewed_version") != paper()["id"]:
         raise ValueError("Document changed; request a fresh revision before approval")
+    if researcher_override:
+        if not researcher_override_eligible(task, job):
+            raise ValueError("This proposal has unresolved evidence or validation issues, no complete panel review, or no substantive text. Request a revision instead.")
+        return
+    if any(i.get("status") == "open" for i in task.get("issues", [])):
+        raise ValueError("Resolve all open issues before saving")
     if not unanimous(task, job):
         raise ValueError("Every panel member must explicitly approve the latest proposal before it can be saved")
 
 
-def commit(task, job):
+def commit(task, job, researcher_override=False):
     with LOCK, connect() as db:
-        require_consensus(task, job)
+        require_consensus(task, job, researcher_override=researcher_override)
         current = paper()
         section = next((s for s in current["sections"] if s["id"] == task["section_id"]), None)
         if section != task.get("base_section", section):
@@ -551,7 +714,7 @@ def commit(task, job):
         task["version"] = next_version["id"]
         put("job", job, db)
         db.commit()
-    events(job["id"], "system", "Committed a reviewed revision",
+    events(job["id"], "system", "Researcher saved despite agent disagreement" if task.get("researcher_override") else "Committed a reviewed revision",
            task_id=task["id"], version=next_version["number"])
     return True
 
@@ -669,6 +832,10 @@ def _run_job(job_id):
                 continue
             if task["operation"] == "move_section":
                 commit_move(task, job)
+                continue
+            if task["operation"] == "create_sections":
+                task["proposal"] = section_template(task, paper())
+                commit_sections(task, job)
                 continue
             if not task["change_requested"]:
                 task["status"] = "inquiry"

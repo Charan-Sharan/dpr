@@ -22,12 +22,17 @@ document.querySelector('iframe').onload=async()=>{try{
  const proposed=d.querySelector('.decision-proposed'),review=Array.from(d.querySelectorAll('.decision-review')).find(node=>node.querySelector('.decision-label').textContent==='Review');
  check(proposed.querySelector('.decision-label').textContent==='Proposed text — not saved','DPR proposal heading missing');
  check(review.querySelector('.decision-label').textContent==='Review','DPR review heading missing');
- check(!d.querySelector('.decision-audit'),'Source review ran without optional sources');
+ check(d.querySelector('[aria-label="Evidence and sequential review"]'),'Evidence assessment missing');
  check(!d.querySelector('#scholarshipContent').textContent.includes('Allow without'),'Evidence override still shown');
  check(review.getBoundingClientRect().top>proposed.getBoundingClientRect().bottom,'DPR review overlaps proposed text');
  const approve=Array.from(d.querySelectorAll('#scholarshipContent button')).find(b=>b.textContent==='Allow');
- check(approve,'Approval control missing');approve.click();
+ check(approve,'Approval control missing');
+ const readySave=Array.from(d.querySelectorAll('.paper-scroll button')).find(b=>b.textContent==='Save to paper');
+ check(readySave,'Save action missing from paper');
+ const beforeSave=(await api('/api/sessions')).sessions.length;
+ d.querySelector('#prompt').value='ok please make the update';d.querySelector('#run').click();
  await until(async()=>{await pause();return d.querySelector('#paper').textContent.includes('Proposed scope.')});
+ check((await api('/api/sessions')).sessions.length===beforeSave,'Saving an agreed edit started another review');
  d.querySelector('#prompt').value='Revise introduction again';d.querySelector('#run').click();
  await until(async()=>{await pause();return !!Array.from(d.querySelectorAll('.decision-actions button')).find(b=>b.textContent==='Reject'&&!b.disabled)});
  const beforeReject=(await api('/api/state')).paper.id;
@@ -48,7 +53,7 @@ document.querySelector('iframe').onload=async()=>{try{
  const replyInput=d.querySelector('[role=dialog] textarea');setDialogValue(replyInput,'Please distinguish observations from assumptions.');
  Array.from(d.querySelectorAll('[role=dialog] button')).find(button=>button.textContent==='Send reply').click();
  await until(()=>d.querySelector('#scholarshipContent').textContent.includes('Please distinguish observations from assumptions.'));
- Array.from(discussion.querySelectorAll('button')).find(button=>button.textContent==='Inject context').click();await until(()=>d.querySelector('[role=dialog] textarea'));
+ Array.from(discussion.querySelectorAll('button')).find(button=>button.textContent==='Add context').click();await until(()=>d.querySelector('[role=dialog] textarea'));
  const contextInput=d.querySelector('[role=dialog] textarea');setDialogValue(contextInput,'The study is still at the planning stage.');
  Array.from(d.querySelectorAll('[role=dialog] button')).find(button=>button.textContent==='Add context').click();
  await until(()=>d.querySelector('#scholarshipContent').textContent.includes('The study is still at the planning stage.'));
@@ -71,6 +76,30 @@ document.querySelector('iframe').onload=async()=>{try{
  check(d.querySelector('.chat-scroll').textContent.includes('What are we failing to see?'),'Shared chat history missing');
  Array.from(d.querySelectorAll('.chat-scroll button')).find(b=>b.textContent==='Use discussion in Paper').click();await until(()=>!d.querySelector('.paper-scroll').hidden);
  check(d.querySelector('#prompt').value.includes('What are we failing to see?'),'Discussion handoff missing');
+ // Deletion uses the app confirmation dialog and leaves saved prose intact.
+ for (const pending of (await api('/api/sessions')).sessions) {
+   if (['queued','running'].includes(pending.status)) await api('/api/sessions/'+pending.id+'/pause', {});
+ }
+ switchView('Chat');await until(()=>d.querySelector('.chat-session'));
+ const beforeDelete=await api('/api/state'),deletedChat=beforeDelete.scholarship.sessions.at(-1).id;
+ const deleteChatButton=()=>Array.from(d.querySelectorAll('.chat-session')).at(-1).querySelectorAll('button');
+ Array.from(deleteChatButton()).find(b=>b.textContent==='Delete chat').click();
+ await until(()=>d.querySelector('[role=dialog]'));
+ Array.from(d.querySelectorAll('[role=dialog] button')).find(b=>b.textContent==='Cancel').click();
+ check((await api('/api/sessions')).sessions.some(j=>j.id===deletedChat),'Cancel deleted a chat');
+ Array.from(deleteChatButton()).find(b=>b.textContent==='Delete chat').click();
+ await until(()=>d.querySelector('[role=dialog]'));
+ Array.from(d.querySelectorAll('[role=dialog] button')).find(b=>b.textContent==='Delete chat').click();
+ await until(async()=>!(await api('/api/sessions')).sessions.some(j=>j.id===deletedChat));
+ check((await api('/api/state')).paper.id===beforeDelete.paper.id,'Chat deletion changed the paper');
+ await until(()=>!d.querySelector('#deleteProject').disabled);
+ d.querySelector('#deleteProject').click();await until(()=>d.querySelector('[role=dialog]'));
+ Array.from(d.querySelectorAll('[role=dialog] button')).find(b=>b.textContent==='Delete project').click();
+ await until(()=>new URLSearchParams(w.location.search).get('project')!==beforeDelete.project.id);
+ await until(()=>d.querySelector('#paper h1')?.textContent==='Untitled document');
+ const afterDelete=await api('/api/state');
+ check(!afterDelete.projects.some(p=>p.id===beforeDelete.project.id),'Deleted project returned');
+ check(!afterDelete.scholarship.sessions.length&&!afterDelete.sources.length,'Deleted project data leaked into replacement');
  result.textContent='PASS: chat/paper switching, unanimous approvals, inquiry, memory, activity, diff, audit and responsive discussion';
 }catch(error){result.textContent='FAIL: '+error.message}};
 </script></body></html>

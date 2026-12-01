@@ -28,12 +28,14 @@ class ScholarshipBrowserTests(unittest.TestCase):
 
         counter = 0
         def model(provider, role, system, payload, **kwargs):
+            if "Prepare evidence before writing" in system:
+                return {"kind": "hypothesis", "queries": [], "missing_evidence": [], "rationale": "Prospective text"}
             nonlocal counter
             counter += 1
             if "Break the user's instruction" in system:
                 return {"tasks": [{"operation": "revise_section", "section_id": core.paper()["sections"][0]["id"], "instruction": "Revise introduction", "depends_on": []}]}
             if "block_id:null|string,text,claims" in system:
-                return {"section_id": payload["section"]["id"], "operation": "replace_section", "text": "Proposed scope.", "claims": [{"text": "A general claim", "citations": []}]}
+                return {"section_id": payload["section"]["id"], "operation": "replace_section", "text": "Proposed scope.", "claims": [], "rationale": "Reviewed scope", "objections": [], "assumptions": ["Unverified assumption"]}
             if "unsupported_claims:[string]" in system:
                 return {"unsupported_claims": [], "objections": [], "rationale": "No empirical assertions"}
             if "Independently review" in system:

@@ -11,10 +11,7 @@ PROVIDERS = {
     "groq": {"url": "https://api.groq.com/openai/v1/chat/completions", "keys": ("GROQ_API_KEY",)},
     "openrouter": {"url": "https://openrouter.ai/api/v1/chat/completions", "keys": ("OPEN_ROUTER_API_KEY", "OPENROUTER_API_KEY")},
 }
-GROQ_MODELS = {"planner": "openai/gpt-oss-20b", "writer": "openai/gpt-oss-120b",
-               "skeptic": "openai/gpt-oss-20b", "evidence": "openai/gpt-oss-20b", "methodology": "openai/gpt-oss-20b"}
-OPENROUTER_MODELS = {"planner": "meta-llama/llama-3.3-70b-instruct", "writer": "openai/gpt-oss-120b",
-                     "skeptic": "meta-llama/llama-3.3-70b-instruct", "evidence": "meta-llama/llama-3.3-70b-instruct", "methodology": "openai/gpt-oss-20b"}
+DEFAULT_MODELS = {"groq": "openai/gpt-oss-120b", "openrouter": "openai/gpt-oss-120b"}
 
 
 def usable(value):
@@ -51,20 +48,18 @@ def status():
     return [{"id": name, "configured": bool(api_key(name))} for name in PROVIDERS]
 
 
-def model_for(provider, role):
-    defaults = GROQ_MODELS if provider == "groq" else OPENROUTER_MODELS
-    # Legacy DPR_MODEL_* remains Groq-only; provider model IDs are not interchangeable.
-    return (os.environ.get(f"DPR_{provider.upper()}_MODEL_{role.upper()}")
-            or (os.environ.get("DPR_MODEL_" + role.upper()) if provider == "groq" else None)
-            or defaults[role])
+def model_for(provider, role=None):
+    """Return the provider-wide model; internal task stages do not get role-specific models."""
+    return os.environ.get(f"DPR_{provider.upper()}_MODEL") or DEFAULT_MODELS[provider]
 
 
-def provider_order(role):
-    preferred = os.environ.get("DPR_PROVIDER_" + role.upper(), os.environ.get("DPR_PROVIDER", "auto")).lower()
+def provider_order(role=None):
+    """Route all request stages through the same provider preference and fallback order."""
+    preferred = os.environ.get("DPR_PROVIDER", "auto").lower()
     if preferred not in ("auto", *PROVIDERS):
         raise ValueError("DPR_PROVIDER must be auto, groq, or openrouter")
     # Use both services when configured; otherwise use the available one.
-    first = ("openrouter" if role in ("skeptic", "methodology") else "groq") if preferred == "auto" else preferred
+    first = "groq" if preferred == "auto" else preferred
     return [name for name in (first, *[p for p in PROVIDERS if p != first]) if api_key(name)]
 
 
@@ -77,10 +72,12 @@ def redact(message):
 
 
 class ProviderError(RuntimeError):
-    def __init__(self, message, retryable=False, delay=1):
+    def __init__(self, message, retryable=False, delay=1, output_limit=False, status=None):
         super().__init__(message)
         self.retryable = retryable
         self.delay = delay
+        self.output_limit = output_limit
+        self.status = status
 
 
 def response_error(provider, model, code, body, retry_after=None):
@@ -102,7 +99,8 @@ def response_error(provider, model, code, body, retry_after=None):
         delay = min(5, max(0, float(retry_after or 1)))
     except ValueError:
         delay = 1
-    return ProviderError(redact(f"{provider} / {model}: HTTP {code}. {detail} {hints.get(code, '')}"), retryable, delay)
+    return ProviderError(redact(f"{provider} / {model}: HTTP {code}. {detail} {hints.get(code, '')}"),
+                         retryable, delay, status=code)
 
 
 def complete(provider, role, system, payload, max_tokens=4096, model_override=None, usage_callback=None):
@@ -133,7 +131,7 @@ def complete(provider, role, system, payload, max_tokens=4096, model_override=No
         if usage_callback:
             usage_callback(result.get("usage"))
         if choice.get("finish_reason") == "length":
-            raise ProviderError(f"{provider} / {model}: Output exceeded the token limit. Request a smaller revision.")
+            raise ProviderError(f"{provider} / {model}: Output exceeded the token limit.", output_limit=True)
         content = choice["message"]["content"].strip()
         if content.startswith("```"):
             content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content)

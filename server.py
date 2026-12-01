@@ -37,6 +37,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         try:
+            if urlparse(self.path).path == "/api/projects":
+                core.ensure_projects()
+                return self.send(core.all_items("project"))
             project_id = parse_qs(urlparse(self.path).query).get("project", ["default"])[0]
             with core.project_scope(project_id):
                 self.get_response()
@@ -49,12 +52,16 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/projects":
                 return self.send(core.all_items("project"))
             if path == "/api/state":
+                # A commit between these reads would mix the old paper with the new history.
+                with core.LOCK:
+                    paper = core.paper()
+                    versions = core.all_items("version")
                 return self.send({"project": dict(core.get("project", core.PROJECT.get()), dpr_enabled=True), "projects": core.all_items("project"),
                                   "scholarship": scholarship.snapshot(),
                                   "providers": core.providers.status(),
-                                  "paper": core.paper(), "sources": [{"id": e["id"], "title": e["title"]} for e in core.all_items("evidence")],
+                                  "paper": paper, "sources": [{k: v for k, v in e.items() if k != "text"} for e in core.all_items("evidence")],
                                   "jobs": [core.present_job(job) for job in core.all_items("job")], "events": core.all_items("event"),
-                                  "versions": [{"id": v["id"], "number": v["number"], "prompt": v["prompt"], "at": v["at"]} for v in core.all_items("version")]})
+                                  "versions": [{k: v[k] for k in ("id", "number", "prompt", "at")} for v in versions]})
             if path == "/api/sessions":
                 return self.send(scholarship.snapshot())
             if path == "/api/audit":
@@ -98,6 +105,8 @@ class Handler(BaseHTTPRequestHandler):
             path = urlparse(self.path).path
             if path == "/api/projects":
                 return self.send(core.create_project(data.get("name")), 201)
+            if path == "/api/projects/delete":
+                return self.send(core.delete_project())
             if path == "/api/scholarship":
                 return self.send(scholarship.settings(data.get("enabled")))
             if path == "/api/memory":
@@ -108,8 +117,10 @@ class Handler(BaseHTTPRequestHandler):
                 if len(parts) != 5:
                     raise ValueError("Specify a session action")
                 action = parts[4]
+                if action == "delete":
+                    return self.send(scholarship.delete_session(session_id))
                 if action == "decide":
-                    job = scholarship.decide(session_id, data.get("task_id"), data.get("choice"), data.get("rationale", ""))
+                    job = scholarship.decide(session_id, data.get("task_id"), data.get("choice"), data.get("rationale", ""), data.get("fingerprint"))
                 else:
                     job = scholarship.control(session_id, action, data.get("text", ""), data.get("panel"), data.get("reply_to"))
                 if job["status"] == "queued":

@@ -66,7 +66,7 @@ describe('research workspace rendering', () => {
     expect(container.querySelector('a[href]')?.getAttribute('href')).toBe('https://example.com')
     expect(container.textContent).toContain('<img src=x onerror=alert(1)>')
   })
-  it('approves source-free prose normally and keeps optional source concerns informational', async () => {
+  it('allows unanimously reviewed prospective prose and disables controls while running', async () => {
     const mutate = vi.fn().mockResolvedValue(undefined)
     const task = {
       id: 'task',
@@ -75,7 +75,11 @@ describe('research workspace rendering', () => {
       instruction: 'Revise',
       proposal: { text: '**Prose**', claims: [{ text: 'A claim', citations: [] }] },
       review: { rationale: 'Review text' },
-      audit: { rationale: 'Source support is unavailable' },
+      audit: {
+        rationale: 'Prospective scope; no factual assertions',
+        unsupported_claims: [],
+        objections: [],
+      },
     } as Task
     const { container, rerender } = render(
       <Proposal
@@ -87,7 +91,7 @@ describe('research workspace rendering', () => {
     )
     expect(
       [...container.querySelectorAll('.decision-label')].map((node) => node.textContent),
-    ).toEqual(['Proposed text — not saved', 'Review', 'Source review (optional)'])
+    ).toEqual(['Proposed text — not saved', 'Review', 'Source review'])
     expect(screen.queryByText('Allow without verified evidence')).toBeNull()
     fireEvent.click(screen.getByText('Allow'))
     await waitFor(() =>
@@ -106,5 +110,46 @@ describe('research workspace rendering', () => {
       />,
     )
     expect((screen.getByText('Reject') as HTMLButtonElement).disabled).toBe(true)
+  })
+  it('shows evidence objections and sequential history without offering approval', () => {
+    const task = {
+      id: 'blocked',
+      status: 'disputed',
+      approval_ready: false,
+      instruction: 'Interpret results',
+      proposal: { text: 'A disputed interpretation' },
+      audit: {
+        rationale: 'Needs revision',
+        unsupported_claims: ['Unmeasured improvement'],
+        objections: ['Correlation is not causation'],
+      },
+      issues: [
+        {
+          id: 'issue',
+          status: 'open',
+          text: 'Remove invented measurement',
+          claim: '80% improvement',
+        },
+      ],
+      candidate_history: [
+        {
+          perspective: 'Methodologist',
+          round: 1,
+          proposal: { text: 'A hypothesis', rationale: 'Removed unsupported figures' },
+        },
+      ],
+    } as Task
+    render(
+      <Proposal
+        job={{ id: 'job', status: 'awaiting_input' } as Job}
+        task={task}
+        mutate={vi.fn()}
+        inspect={vi.fn()}
+      />,
+    )
+    expect(screen.getByText('Unsupported claim: Unmeasured improvement')).toBeTruthy()
+    expect(screen.getByText('Evidence concern: Correlation is not causation')).toBeTruthy()
+    expect(screen.getByText('Removed unsupported figures')).toBeTruthy()
+    expect(screen.queryByText('Allow')).toBeNull()
   })
 })

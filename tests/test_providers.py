@@ -34,12 +34,17 @@ class ProviderTests(unittest.TestCase):
         os.environ["OPENROUTER_API_KEY"] = "alias-key"
         self.assertEqual(providers.provider_order("writer"), ["openrouter"])
 
-    def test_per_provider_models_and_automatic_role_routing(self):
-        self.assertEqual(providers.provider_order("skeptic"), ["openrouter", "groq"])
+    def test_provider_routing_and_model_defaults_do_not_depend_on_task_roles(self):
+        self.assertEqual(providers.provider_order("skeptic"), ["groq", "openrouter"])
         self.assertEqual(providers.provider_order("writer"), ["groq", "openrouter"])
-        os.environ["DPR_MODEL_PLANNER"] = "legacy-groq"
-        self.assertEqual(providers.model_for("groq", "planner"), "legacy-groq")
-        self.assertNotEqual(providers.model_for("openrouter", "planner"), "legacy-groq")
+        os.environ["DPR_PROVIDER_SKEPTIC"] = "openrouter"
+        self.assertEqual(providers.provider_order("skeptic"), ["groq", "openrouter"])
+        os.environ["DPR_GROQ_MODEL"] = "groq/model-a"
+        os.environ["DPR_GROQ_MODEL_PLANNER"] = "old-role-model"
+        self.assertEqual(providers.model_for("groq", "planner"), "groq/model-a")
+        self.assertEqual(providers.model_for("groq", "writer"), "groq/model-a")
+        os.environ["DPR_OPENROUTER_MODEL"] = "openrouter/free"
+        self.assertEqual(providers.model_for("openrouter", "skeptic"), "openrouter/free")
 
     def test_forbidden_falls_back_and_does_not_leak_key(self):
         failure = HTTPError("https://api.groq.com", 403, "Forbidden", {},

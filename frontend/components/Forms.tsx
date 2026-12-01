@@ -35,10 +35,9 @@ function value(form: HTMLFormElement, name: string) {
   return (form.elements.namedItem(name) as HTMLInputElement).value
 }
 const defaultParticipant = (): Participant => ({
-  perspective: 'Additional perspective',
+  perspective: '',
   provider: 'groq',
   model: 'openai/gpt-oss-20b',
-  role: 'skeptic',
 })
 
 export function Forms({
@@ -170,7 +169,7 @@ export function Forms({
         : modal.kind === 'markdown'
           ? 'Use # for the title and ## for sections. Saving creates a version; direct edits bypass agent review.'
           : modal.kind === 'panel'
-            ? 'Different perspectives do not guarantee independent reasoning. Configure model IDs available to your accounts.'
+            ? 'Choose the models that will take turns drafting and reviewing. Each agent has the same responsibilities.'
             : 'Read the saved content below.'
   return (
     <>
@@ -304,17 +303,15 @@ export function Forms({
                 {modal.kind === 'panel' && (
                   <>
                     <div id="panelRows">
-                      {members.map((member) => (
+                      {members.map((member, i) => (
                         <fieldset key={member.rowId}>
-                          {(['perspective', 'provider', 'model', 'role'] as const).map((field) => (
+                          <legend>Agent {i + 1}</legend>
+                          {(['provider', 'model'] as const).map((field) => (
                             <label key={field}>
                               {field}
-                              {['provider', 'role'].includes(field) ? (
+                              {field === 'provider' ? (
                                 <select name={field} defaultValue={member[field]} required>
-                                  {(field === 'provider'
-                                    ? ['groq', 'openrouter']
-                                    : ['writer', 'skeptic', 'methodology', 'evidence', 'planner']
-                                  ).map((option) => (
+                                  {['groq', 'openrouter'].map((option) => (
                                     <option key={option}>{option}</option>
                                   ))}
                                 </select>

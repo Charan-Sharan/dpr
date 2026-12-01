@@ -91,8 +91,8 @@ it('preserves edited participant fields when removing and adding rows', async ()
         job: {
           id: 'session',
           panel: [
-            { perspective: 'First', provider: 'groq', model: 'a', role: 'writer' },
-            { perspective: 'Second', provider: 'openrouter', model: 'b', role: 'skeptic' },
+            { perspective: 'First', provider: 'groq', model: 'a' },
+            { perspective: 'Second', provider: 'openrouter', model: 'b' },
           ],
         } as Job,
       }}
@@ -108,12 +108,10 @@ it('preserves edited participant fields when removing and adding rows', async ()
   await waitFor(() => expect(props.close).toHaveBeenCalledOnce())
   expect(api).toHaveBeenCalledWith('/api/sessions/session/panel', 'origin', {
     panel: [
-      { perspective: 'Second', provider: 'openrouter', model: 'edited-model', role: 'skeptic' },
+      { provider: 'openrouter', model: 'edited-model' },
       {
-        perspective: 'Additional perspective',
         provider: 'groq',
         model: 'openai/gpt-oss-20b',
-        role: 'skeptic',
       },
     ],
   })
