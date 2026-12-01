@@ -4,7 +4,46 @@ import { label } from '@/lib/api'
 
 export function ProtocolStatus({ task, compact = false }: { task: Task; compact?: boolean }) {
   const content = (
-    <section aria-label="Evidence and sequential review">
+    <section
+      aria-label={task.routing ? 'Evidence and research review' : 'Evidence and sequential review'}
+    >
+      {task.routing && (
+        <details>
+          <summary>
+            Level {task.routing.level} · {label(task.outcome || task.phase || task.status)}
+          </summary>
+          <p>{task.routing.rationale}</p>
+          {task.validation && <p>Validation {task.validation}</p>}
+          {task.review_history?.map((h, i) => (
+            <details key={i}>
+              <summary>Earlier draft {i + 1}</summary>
+              <Markdown text={h.proposal.text} />
+              {h.problems.map((p) => (
+                <p key={p}>{p}</p>
+              ))}
+            </details>
+          ))}
+          {task.diagnostics?.map((d, i) => (
+            <p key={i}>
+              {d.claim} — {d.text}
+            </p>
+          ))}
+          {Object.entries(task.reviews || {}).map(([role, report]) => (
+            <section key={role}>
+              <strong>{label(role)}</strong>
+              <p>{report.summary}</p>
+              <small>
+                {report.provider} / {report.model}
+              </small>
+              {report.findings.map((f) => (
+                <p key={f.id}>
+                  {f.severity} · {f.location} — {f.description} {f.remedy}
+                </p>
+              ))}
+            </section>
+          ))}
+        </details>
+      )}
       {task.phase && (
         <p>
           <strong>Stage:</strong> {label(task.phase)}
@@ -32,7 +71,9 @@ export function ProtocolStatus({ task, compact = false }: { task: Task; compact?
       )}
       {!!task.candidate_history?.length && (
         <details>
-          <summary>Agent turns ({task.candidate_history.length})</summary>
+          <summary>
+            {task.routing ? 'Drafts' : 'Agent turns'} ({task.candidate_history.length})
+          </summary>
           {task.candidate_history.map((entry, i) => (
             <details key={i}>
               <summary>

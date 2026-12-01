@@ -8,6 +8,7 @@ import { byTime, label, stamp } from '@/lib/api'
 import type { Job, Snapshot } from '@/types'
 
 function sessionSummary(job: Job) {
+  if (job.answer_task?.routing) return job.summary || job.status
   switch (job.answer_task?.status) {
     case 'agreed':
       return job.answer_task.approval_ready
@@ -52,17 +53,18 @@ export function Scholarship({
             : reply_to
               ? 'Challenge / reply'
               : 'Reply'
+    const studyRecord = action === 'study_record'
     const text = await requestInput({
-      title,
-      description: nextRound
+      title: studyRecord ? 'Add a study record' : title,
+      description: studyRecord ? "Save your observation as project evidence and review the request again." : nextRound
         ? 'Set the objective for the next round.'
         : action === 'inject'
           ? 'Add information the participants should consider.'
           : 'Share your contribution or respond to an argument.',
-      label: nextRound ? 'Next objective' : action === 'inject' ? 'Context' : 'Your reply',
+      label: studyRecord ? 'Observation and provenance' : nextRound ? 'Next objective' : action === 'inject' ? 'Context' : 'Your reply',
       multiline: true,
       maxLength: 12000,
-      confirmLabel:
+      confirmLabel: studyRecord ? "Save record and review" :
         action === 'redirect'
           ? 'Redirect'
           : action === 'continue'
@@ -181,7 +183,9 @@ export function Scholarship({
                     <p>
                       {label(job.status)} · Round {job.round}
                     </p>
-                    {job.status === 'running' && job.current_speaker ? (
+                    {job.status === 'running' && job.policy && job.policy !== 'legacy' ? (
+                      <p>{label(job.phase || 'preparing request')}</p>
+                    ) : job.status === 'running' && job.current_speaker ? (
                       <p>
                         {job.current_speaker}{' '}
                         {job.phase === 'final_approval'
@@ -212,7 +216,7 @@ export function Scholarship({
                         <p>{job.coverage?.length || 0} sections reviewed</p>
                       )}
                       <p>
-                        {job.contributions} contributions · {job.calls}/40 provider attempts
+                        {job.contributions} contributions · {job.calls}/{job.call_limit || 40} provider attempts
                       </p>
                     </details>
                     {tab === 'discussion' && (
@@ -231,7 +235,7 @@ export function Scholarship({
                             Continue pending work
                           </Action>
                         )}
-                        {job.status === 'paused' && job.calls < 40 && (
+                        {job.status === 'paused' && job.calls < (job.call_limit || 40) && (
                           <Action onAction={() => sessionAction(job, 'resume')}>Resume</Action>
                         )}
                         <details>
@@ -239,6 +243,9 @@ export function Scholarship({
                           {job.status !== 'completed' && (
                             <>
                               <Action onAction={() => contribute(job, 'turn')}>Reply</Action>
+                              {job.policy && job.policy !== 'legacy' && (
+                                <Action onAction={() => contribute(job, 'study_record')}>Add study record</Action>
+                              )}
                               <Action onAction={() => contribute(job, 'inject')}>
                                 Add context
                               </Action>
@@ -413,8 +420,7 @@ export function Scholarship({
               ))}
             {!sessions.length && (
               <p>
-                Ask a research question, request a revision, or review your paper. Generated prose
-                requires every participant's approval before it can be saved.
+                Ask a research question, request a revision, or review your paper. Review proposed edits in Decisions.
               </p>
             )}
             {tab === 'activity' && state.jobs.some((job) => job.schema !== 2) && (

@@ -165,8 +165,7 @@ def llm(role, system, payload):
 
 
 def source_context():
-    return [{"id": e["id"], "title": e["title"], "text": e["text"]}
-            for e in all_items("evidence")]
+    return all_items("evidence")
 
 
 def validate_source_ids(ids, sources):
@@ -504,20 +503,26 @@ def commit_title(task, job):
     with LOCK, connect() as db:
         require_consensus(task, job)
         current = paper()
-        if current["title"] != task["base_title"] and current["title"] != task["title"].strip():
-            task.update(status="blocked", reason="The title changed after this request started. Request the title change again.")
+        name = task["title"].strip()
+        heading = task.get("operation") == "rename_section"
+        target = next((s for s in current["sections"] if s["id"] == task.get("section_id")), None) if heading else current
+        field = "heading" if heading else "title"
+        original = (task.get("base_section") or {}).get("heading") if heading else task["base_title"]
+        if not target or target[field] not in (original, name):
+            task.update(status="blocked", reason="The title or heading changed. Request a fresh revision.")
             put("job", job, db)
             return False
-        if current["title"] == task["title"].strip():
+        if target[field] == name:
             task.update(status="committed", version=current["id"], changed=False)
         else:
+            target[field] = name
             updated = dict(current, id=uid(), number=current["number"] + 1, parent=current["id"],
-                           at=time.time(), prompt=job["prompt"], title=task["title"].strip())
+                           at=time.time(), prompt=job["prompt"])
             put("version", updated, db)
             put("meta", {"id": "current", "version": updated["id"]}, db)
             task.update(status="committed", version=updated["id"], changed=True)
         put("job", job, db)
-    events(job["id"], "system", "Document title updated" if task["changed"] else "Document already has the requested title", task_id=task["id"])
+    events(job["id"], "system", "Heading updated" if heading else "Document title decision saved", task_id=task["id"])
     return True
 
 
@@ -548,10 +553,14 @@ def validate_proposal(proposal, section):
     if not isinstance(claims, list):
         return "Invalid claims"
     for claim in claims:
-        if not isinstance(claim, dict) or not claim.get("text"):
+        if not isinstance(claim, dict) or not isinstance(claim.get("text"), str) or not claim["text"].strip():
             return "Invalid claim"
+        if "kind" in claim and not isinstance(claim["kind"], str):
+            return "Invalid claim kind"
         cites = claim.get("citations", [])
-        if not isinstance(cites, list) or any(not isinstance(cite, dict) for cite in cites):
+        if not isinstance(cites, list) or any(not isinstance(cite, dict) or any(
+                key in cite and cite[key] is not None and not isinstance(cite[key], str)
+                for key in ("source_id", "passage_id", "quote")) for cite in cites):
             return "Invalid citations"
     return None
 
@@ -608,6 +617,9 @@ def proposal_fingerprint(task, job):
     candidate = {key: task.get(key) for key in (
         "proposal", "reviewed_version", "instruction", "operation", "section_id",
         "heading", "new_section", "placement", "anchor_id", "title")}
+    if task.get("routing"):
+        candidate["routing"] = task["routing"]
+        candidate["feedback"] = task.get("feedback")
     candidate.update(panel=job.get("panel"), objective=job.get("objective"), selection=job.get("selection"),
                      protocol_version=task.get("protocol_version"), evidence_snapshot=task.get("evidence_snapshot"))
     return hashlib.sha256(json.dumps(candidate, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
@@ -627,6 +639,13 @@ def unanimous(task, job):
             and consensus.get("fingerprint") == proposal_fingerprint(task, job)
             and all(v.get("approve") is True and v.get("objections") == []
                     and isinstance(v.get("rationale"), str) and v["rationale"].strip() for v in votes))
+
+
+def ready(task, job, override=False):
+    if job.get("policy", "legacy") != "legacy":
+        import adaptive
+        return adaptive.eligible(task, job, override)
+    return researcher_override_eligible(task, job) if override else unanimous(task, job)
 
 
 def researcher_override_eligible(task, job):
@@ -657,6 +676,8 @@ def researcher_override_eligible(task, job):
 
 
 def require_consensus(task, job, researcher_override=False):
+    if task.get("answer") or job.get("mode") in ("discuss", "review"):
+        raise ValueError("Create a paper-editing request to save an answer")
     # Historical legacy runs are retained for audit; the API no longer executes them.
     if job.get("schema") != 2:
         return
@@ -664,6 +685,10 @@ def require_consensus(task, job, researcher_override=False):
         raise ValueError("Earlier protocol proposal: request a fresh evidence-informed revision")
     if task.get("reviewed_version") != paper()["id"]:
         raise ValueError("Document changed; request a fresh revision before approval")
+    if job.get("policy", "legacy") != "legacy":
+        if not ready(task, job, researcher_override):
+            raise ValueError("The current candidate requires validation or review")
+        return
     if researcher_override:
         if not researcher_override_eligible(task, job):
             raise ValueError("This proposal has unresolved evidence or validation issues, no complete panel review, or no substantive text. Request a revision instead.")
@@ -708,6 +733,17 @@ def commit(task, job, researcher_override=False):
             db.commit()
             return False
         next_version = apply_proposal(current, task["proposal"], job["prompt"])
+        for patch in task["proposal"].get("related_patches", []) if task.get("routing") else []:
+            target = next(s for s in current["sections"] if s["id"] == patch["section_id"])
+            if job.get("selection") or validate_proposal(patch, target) or not any(
+                    b["id"] == patch["block_id"] and b["text"] == patch["original"] for b in target["blocks"]):
+                raise ValueError("Related section changed. Request a fresh revision.")
+            # Apply all block changes inside the same document version transaction.
+            dest = next(s for s in next_version["sections"] if s["id"] == patch["section_id"])
+            block = next(b for b in dest["blocks"] if b["id"] == patch["block_id"])
+            block.update(text=patch["text"], claims=patch["claims"])
+        if task.get("researcher_override"):
+            next_version["researcher_override"] = task["researcher_override"]
         put("version", next_version, db)
         put("meta", {"id": "current", "version": next_version["id"]}, db)
         task["status"] = "committed"

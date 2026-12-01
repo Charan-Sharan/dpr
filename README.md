@@ -2,23 +2,13 @@
 
 A local, single-researcher workspace for human-directed scholarly inquiry and document preparation, using Groq and/or OpenRouter models. Projects keep separate documents, sources, discussions, decisions, and version histories.
 
-## Round-robin drafting and review
+## Adaptive research workflow
 
-Give the agents a question or a writing task. Agent 1, Agent 2, and Agent 3 take turns on one draft with the same responsibilities. The starting agent rotates across new requests within each project and across planned editing tasks. Pausing preserves the next turn. Older sessions keep their saved participant names and order.
+New sessions select an execution level from the request, paper scope and scientific risk. A unique known typo can reach a paper proposal without calling a model. A paragraph rewrite normally uses a writer and one reviewer. Scientific interpretation and numerical edits receive independent evidence and scientific reviews of the same frozen candidate. The audit records the route, exact proposal, findings and provider attempts.
 
-1. **Prepare evidence.** Identify the task, relevant uploaded material, missing support, and useful public scholarly searches.
-2. **Discuss sequentially.** The first participant proposes text. Each subsequent participant reads the current candidate, earlier critiques, and relevant source passages, then explains what it accepts, challenges, or changes and returns a complete candidate.
-3. **Check evidence.** Validate source quotations and passage identifiers, then assess whether the actual prose—including assertions missing from the claim list—is supported. Unsupported findings must be removed, supported, or genuinely reframed as hypotheses or prospective inquiry.
-4. **Approve the exact final text.** Every configured participant, including the first drafter, explicitly approves the frozen candidate. Final votes are made independently of other current votes. Any revision requires new votes from the entire panel.
-5. **Researcher decision.** In Paper, use **Allow** to save an agreed proposal. **Auto-save agreed proposals** applies the same checks automatically for new requests. Human approval cannot bypass dissent, missing evidence checks, or stale-document protection.
+In **Chat**, the answer stays in the discussion. **Use discussion in Paper** opens a new writing request. In **Paper**, inspect the proposal and diff in **Decisions**, then allow, reject or request revision. Opt-in auto-save uses the same acceptance and version checks. An eligible interpretive dispute can be saved with an explicit researcher justification. Use **Add study record** in Discussion controls to supply missing observations and trigger fresh review.
 
-The protocol allows three revision cycles before asking for intervention, with at most 40 provider attempts per execution round, including retries and fallback. **Continue pending work** replenishes the budget and preserves completed contributions, review coverage, and valid votes. A disputed task can receive three additional cycles. **Continue round** / **Redirect** with a new objective starts follow-up work and invalidates previous approvals. Pause, stop, replies, injected context, and **Take a turn** remain available.
-
-Contributions receive a 6,000-token output allowance. A truncated response is retried once on the same provider with up to 12,000 tokens before fallback; truncated JSON is never accepted. Other stages start with a smaller allowance and use the same bounded retry policy. Input packing removes duplicated history before reducing source context, preserving the exact candidate and cited passages. Sessions display the actual failure reason alongside the continuation action.
-
-Sources are not required for editorial changes, explicit hypotheses, research questions, or proposed scope. Missing measurements cannot be filled by invented results or unrelated web research. Participants should identify concrete missing information and write useful qualified prose where possible. An unavailable or malformed mandatory evidence assessment prevents approval.
-
-Chat uses the same sequential protocol to produce an **agreed answer** without modifying the paper. Interim contributions remain visible. **Use discussion in Paper** carries discussion into a writing request. Model agreement is not a correctness certification; the researcher remains responsible for conclusions.
+The default allows two automated revisions and 40 provider attempts per execution window. Continuing an interrupted request preserves completed reviews. A disputed candidate requires a researcher decision or revision request. Existing sessions keep their original workflow. For the execution diagram, policies, recovery details and reproducible comparison, see the [adaptive workflow guide](docs/adaptive-workflow.md).
 
 ## Free evidence discovery
 
@@ -34,11 +24,11 @@ Evidence changes invalidate pending approval. The current implementation conserv
 
 ## Inspecting the work
 
-The right panel has **Discussion**, **Decisions**, **Memory**, and **Activity** tabs. It shows protocol phase, current speaker, sequential candidate history, evidence assessment, retrieval failures, open issues, issue resolutions, and individual final votes. Source passages can be inspected from proposals or the project source list. **Export reasoning audit** includes sessions, working memory, and source text/provenance.
+The right panel has **Discussion**, **Decisions**, **Memory**, and **Activity** tabs. Expandable task details show the route, review outcome, drafts, structured findings and retrieval failures. Historical consensus sessions retain their votes. Source passages can be inspected from proposals or the project source list. **Export reasoning audit** includes sessions, working memory, and source text/provenance.
 
 Memory records claims, assumptions, alternatives, open questions, and researcher decisions. Corrections retain history and clear previous citation assessments. Stale claims are excluded from model memory context; other stale notes carry an explicit marker. Prior conversations and model memory are editorial context, not evidence.
 
-Whole-document review traverses every section in bounded chunks. Each configured participant reviews the passage and preceding findings sequentially. Rolling synthesis preserves review progress, and the final report passes through sequential revision, evidence assessment, and unanimous voting. Coverage, agreement on the report, and correctness of the paper are distinct. **Mark reviewed** applies only to the current document version.
+Whole-document review reads each section in bounded chunks, checkpoints coverage and synthesizes the passage findings. Adaptive sessions use one reader per chunk and apply the high-risk review path to the final report. **Mark reviewed** applies only to the reviewed document version.
 
 Complete transcripts remain stored even when model context is shortened. Large exact candidates or target sections can exceed the safe context ceiling; narrow the task in that case. The source retrieval and review process cannot guarantee detection of all errors or shared model biases.
 
@@ -64,7 +54,7 @@ For frontend development, run `npm run dev` with the Python server running. Vite
 - **Delete chat** removes a request, its discussion, decisions, activity, and working memory; saved document edits and text already copied into other chats remain. **Delete project** removes the project and all its workspace records. Both actions ask for confirmation and require active requests to be paused or stopped. Deleting the last project creates an empty replacement. Existing backup files are not erased.
 - Create and switch projects using the top bar. The URL retains the selected project. Background work stays in its originating project.
 - **Edit Markdown** writes directly; a first-line `#` sets the title and `##` starts sections. Direct human edits create versions and do not run agent approval. Changed blocks lose old claim annotations.
-- Writing requests can append text, replace blocks or sections, create sections, set titles, and move sections. Structural edits require panel approval but do not initiate unnecessary evidence searches.
+- Writing requests can append text, replace blocks or sections, create sections, set titles, and move sections. Simple structural edits follow the paper approval policy.
 - Select a unique passage within a block to request a bounded edit. Changes outside the selection are rejected. Ambiguous or cross-block selections need a narrower request.
 - **Add reference** places a source mention in the prompt and prioritizes its source ID, keeping duplicate filenames distinct.
 - Inspect before/after text and diffs, reject proposals, or request revision. Saved changes have version history, undo, and restore-as-new-version support.
@@ -80,9 +70,9 @@ Pause to edit or request recommendations for the two-to-five-member panel. Chang
 
 ## Persistence and API compatibility
 
-`scholarship.py` manages sessions and controls; `protocol.py` implements sequential candidate development; `evidence.py` handles retrieval, passages, and citation diagnostics; `core.py` owns documents and commits; `providers.py` handles model transport; `server.py` exposes project-scoped APIs.
+`scholarship.py` manages sessions and controls; `adaptive.py` routes new work and checks candidate eligibility; `protocol.py` shares evidence and draft preparation and retains the legacy workflow; `evidence.py` handles retrieval, passages, and citation diagnostics; `core.py` owns documents and commits; `providers.py` handles model transport; `server.py` exposes project-scoped APIs.
 
-The database migration is additive, takes a backup, and performs no model or web calls. Session schema 2 remains readable; new tasks additionally carry `protocol_version: 1`. Historical sessions and saved documents remain inspectable. Pending proposals without the new protocol marker require a fresh revision before saving. Restart recovery marks active work interrupted; continuation is explicit.
+Adaptive execution adds fields to existing JSON records in SQLite and requires no SQL migration. The existing legacy import retains its backup behavior. Session schema 2 remains readable; new tasks additionally carry `protocol_version: 1`. Historical sessions and saved documents remain inspectable. Pending proposals without the new protocol marker require a fresh revision before saving. Restart recovery marks active work interrupted; continuation is explicit.
 
 Existing project-scoped upload, session, decision, document, source, and audit endpoints remain. `POST /api/sessions/{id}/continue_pending` resumes checkpointed work with a replenished budget; it does not change the objective. Session responses add `phase`, `current_speaker`, `answer_task`, and actual provider metadata. Tasks add evidence preparation, candidate history, issues, mandatory evidence assessment, and an evidence snapshot. Source responses expose retrieval provenance; claim citations add `passage_id` and claims add `kind`.
 
@@ -90,6 +80,7 @@ Existing project-scoped upload, session, decision, document, source, and audit e
 
 ```bash
 python3 -m unittest discover -s tests -v
+python3 tests/evaluate_workflow.py
 npm test
 npm run build
 ```

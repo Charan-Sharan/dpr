@@ -238,7 +238,7 @@ export function App() {
     await api('/api/sessions/' + job.id + '/decide', project, {
       task_id: task.id,
       choice: 'allow',
-      fingerprint: task.consensus?.fingerprint,
+      fingerprint: task.candidate_id || task.consensus?.fingerprint,
     })
     await refresh()
     notice('Approved edit saved to the paper.')
@@ -547,7 +547,7 @@ export function App() {
                 <strong>
                   {edit.task.base_section?.heading || edit.task.heading || edit.task.instruction}
                 </strong>
-                <p>All reviewers approved this edit. Ready to save.</p>
+                <p>This edit is ready for your approval.</p>
                 <details>
                   <summary>Preview approved edit</summary>
                   <pre>{edit.task.diff || edit.task.proposal?.text || edit.task.instruction}</pre>
@@ -642,7 +642,7 @@ export function App() {
                   ? 'Discussion is saved here; writing happens in Paper mode.'
                   : allowAll
                     ? 'Saves automatically only after every agent approves.'
-                    : 'Every agent must agree, then you can Allow the change.'}
+                    : 'Review the proposed change before saving.'}
               </span>
               <Button id="run" disabled={!state || active || busy} onClick={() => void run()}>
                 {active ? (
@@ -692,7 +692,7 @@ export function App() {
               }}
             />
             <span>
-              Auto-save agreed proposals <small> · new requests</small>
+              Auto-save reviewed proposals <small> · new requests</small>
             </span>
           </label>
           <div id="notice" role="status">

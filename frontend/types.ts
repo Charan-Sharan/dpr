@@ -41,6 +41,29 @@ export interface Project {
   dpr_enabled?: boolean
 }
 export interface Task {
+  routing?: { level: number; rationale: string; roles: string[] }
+  outcome?: string
+  validation?: string
+  override_ready?: boolean
+  review_history?: { candidate_id: string; problems: string[]; proposal: { text: string } }[]
+  diagnostics?: { claim: string; text: string }[]
+  candidate_id?: string
+  reviews?: Record<
+    string,
+    {
+      summary: string
+      model: string
+      provider: string
+      findings: {
+        id: string
+        severity: string
+        location: string
+        description: string
+        remedy: string
+      }[]
+    }
+  >
+
   base_section?: { heading: string } | null
   heading?: string | null
   operation?: string
@@ -51,7 +74,11 @@ export interface Task {
   before?: string
   diff?: string
   finding?: { finding: string }
-  proposal?: { text: string; claims?: Claim[] }
+  proposal?: {
+    text: string
+    claims?: Claim[]
+    related_patches?: { heading: string; block_id: string; text: string; claims?: Claim[] }[]
+  }
   review?: { rationale: string }
   audit?: {
     rationale: string
@@ -62,8 +89,20 @@ export interface Task {
   phase?: string
   preparation?: { rationale: string; missing_evidence: string[] }
   evidence?: { queries: string[]; failures: { url?: string; query?: string; reason: string }[] }
-  issues?: { id: string; text: string; claim: string; origin?: string; status: string; resolution?: string }[]
-  researcher_override?: { rationale: string; at: number; consensus_round?: number; dissent?: string[] }
+  issues?: {
+    id: string
+    text: string
+    claim: string
+    origin?: string
+    status: string
+    resolution?: string
+  }[]
+  researcher_override?: {
+    rationale: string
+    at: number
+    consensus_round?: number
+    dissent?: string[]
+  }
   candidate_history?: {
     perspective: string
     round: number
@@ -110,6 +149,8 @@ export interface Turn {
   reply_to?: string
 }
 export interface Job {
+  call_limit?: number
+  policy?: string
   id: string
   at: number
   status: string

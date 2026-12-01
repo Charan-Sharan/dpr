@@ -157,10 +157,12 @@ export function Proposal({
 }) {
   const { requestInput, dialog } = useUserDialog(job.id)
   const overrideEligible = () => {
+    if (task.status !== 'disputed') return false
+    if (task.routing) return task.override_ready
     const text = task.proposal?.text || ''
     const body = text.replace(/^\s{0,3}#{1,6}\s+.*$/gm, '').trim()
     const votes = task.consensus?.votes || []
-    const panelIds = job.panel.map((member) => member.id).filter(Boolean)
+    const panelIds = (job.panel || []).map((member) => member.id).filter(Boolean)
     return (
       task.status === 'disputed' &&
       ['append', 'replace_block', 'replace_section'].includes(task.operation || '') &&
@@ -194,7 +196,7 @@ export function Proposal({
         (await requestInput({
           title: 'Proceed despite disagreement?',
           description:
-            'The panel did not unanimously approve this version. It will be saved as your decision, not as agent agreement. Explain why you accept the remaining disagreement.',
+            'Your reason and the outstanding objections will be recorded with the saved version.',
           label: 'Your reason',
           multiline: true,
           maxLength: 2000,
@@ -206,7 +208,9 @@ export function Proposal({
       task_id: task.id,
       choice,
       rationale,
-      ...(task.consensus?.fingerprint ? { fingerprint: task.consensus.fingerprint } : {}),
+      ...(task.candidate_id || choice === 'override'
+        ? { fingerprint: task.candidate_id || task.consensus?.fingerprint }
+        : {}),
     })
   }
   const disabled = ['queued', 'running'].includes(job.status)
@@ -219,7 +223,7 @@ export function Proposal({
       <strong>{task.instruction}</strong>
       <p>{label(task.status)}</p>
       <ProtocolStatus task={task} />
-      {task.proposal && !task.consensus && task.status === 'awaiting_approval' && (
+      {task.proposal && !task.routing && !task.consensus && task.status === 'awaiting_approval' && (
         <p>This proposal needs a fresh unanimous review. Choose Request revision.</p>
       )}
       {task.consensus && (
@@ -281,6 +285,15 @@ export function Proposal({
             kind="proposed"
             markdown
           />
+          {task.proposal.related_patches?.map((patch) => (
+            <DecisionSection
+              key={patch.block_id}
+              title={patch.heading}
+              text={patch.text}
+              kind="proposed"
+              markdown
+            />
+          ))}
           {task.diff && (
             <details>
               <summary>Line-by-line diff</summary>
@@ -293,24 +306,26 @@ export function Proposal({
           {task.audit && (
             <DecisionSection title="Source review" text={task.audit.rationale} kind="audit" />
           )}
-          {(Array.isArray(task.proposal.claims) ? task.proposal.claims : []).flatMap((claim, i) =>
-            (Array.isArray(claim?.citations) ? claim.citations : [])
-              .filter((c) => c && typeof c.source_id === 'string')
-              .map((citation, j) => (
-                <Action
-                  key={`${i}-${j}`}
-                  disabled={disabled}
-                  onAction={() =>
-                    inspect(
-                      citation.source_id,
-                      `Claim: ${claim.text}\n\nQuoted passage: ${citation.quote}\n\nFull source:\n`,
-                    )
-                  }
-                >
-                  Inspect source passage
-                </Action>
-              )),
-          )}
+          {[task.proposal, ...(task.proposal.related_patches || [])]
+            .flatMap((p) => (Array.isArray(p.claims) ? p.claims : []))
+            .flatMap((claim, i) =>
+              (Array.isArray(claim?.citations) ? claim.citations : [])
+                .filter((c) => c && typeof c.source_id === 'string')
+                .map((citation, j) => (
+                  <Action
+                    key={`${i}-${j}`}
+                    disabled={disabled}
+                    onAction={() =>
+                      inspect(
+                        citation.source_id,
+                        `Claim: ${claim.text}\n\nQuoted passage: ${citation.quote}\n\nFull source:\n`,
+                      )
+                    }
+                  >
+                    Inspect source passage
+                  </Action>
+                )),
+            )}
         </>
       )}
       {['awaiting_approval', 'disputed', 'blocked', 'needs_input'].includes(task.status) && (

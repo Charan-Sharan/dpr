@@ -162,7 +162,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/decide":
                 existing = core.get("job", data["job_id"])
                 if existing and existing.get("schema") == scholarship.SCHEMA:
-                    job = scholarship.decide(data["job_id"], data["task_id"], data["choice"], data.get("rationale", ""))
+                    job = scholarship.decide(data["job_id"], data["task_id"], data["choice"], data.get("rationale", ""), data.get("fingerprint"))
                     if job["status"] == "queued":
                         scholarship.launch(job["id"])
                     return self.send(job)

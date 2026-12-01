@@ -12,6 +12,24 @@ document.querySelector('iframe').onload=async()=>{try{
  await until(()=>d.querySelector('#paper h1'));
  const switchView=name=>Array.from(d.querySelectorAll('.interface-switch button')).find(b=>b.textContent===name).click();
  switchView('Paper');await until(()=>!d.querySelector('.paper-scroll').hidden);
+ if (new URLSearchParams(location.search).get('policy') === 'adaptive') {
+   const before = await api('/api/state');
+   d.querySelector('#prompt').value = 'Replace teh with the in Notes';
+   d.querySelector('#run').click();
+   await until(() => d.querySelector('#scholarshipContent').textContent.includes('awaiting approval'));
+   selectTab('decisions');
+   await until(() => d.querySelector('#scholarshipContent').textContent.includes('Level 1'));
+   check(d.querySelector('#paper').textContent.includes('Fix teh typo.'), 'Changed before approval');
+   const allow = Array.from(d.querySelectorAll('.decision-actions button')).find(b => b.textContent === 'Allow');
+   check(allow && !allow.disabled, 'Missing approval');
+   allow.click();
+   await until(() => d.querySelector('#paper').textContent.includes('Fix the typo.'));
+   const after = await api('/api/state');
+   check(after.paper.number === before.paper.number + 1, 'Unexpected paper version');
+   check(after.scholarship.sessions[0].calls === 0, 'Typo consumed provider calls');
+   result.textContent = 'PASS: adaptive approval and paper version';
+   return;
+ }
  check(!d.querySelector('#scholarshipPanel').hidden,'Scholarship panel hidden');
  d.querySelector('#requestMode').value='revise';d.querySelector('#prompt').value='Revise introduction';
  d.querySelector('#run').click();

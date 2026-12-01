@@ -50,7 +50,7 @@ class BrowserTests(unittest.TestCase):
             return {"objections": [], "unsupported_claims": [], "rationale": "No unsupported assertions"}
 
         with tempfile.TemporaryDirectory() as directory, patch.object(core, "DB", Path(directory) / "test.db"), \
-                patch.object(providers, "complete", side_effect=model), patch.dict(os.environ, {"GROQ_API_KEY": "test-only"}):
+                patch.object(providers, "complete", side_effect=model), patch.dict(os.environ, {"DPR_EXECUTION_POLICY": "legacy", "GROQ_API_KEY": "test-only"}):
             draft = "# Research notes\n\n## Introduction\n\nWrite **careful** prose.\n\n- First\n- Second\n\n```md\n## code heading\n```\n\n| Hello | Test |\n| --- | --- |\n| world | yes |\n"
             draft += ("\n\nMore paper content to read." * 45)
             draft += "\n\n## Methodology\n\nMethodology text.\n\n## Results\n\nResults text.\n\n## Discussion\n\nDiscussion text.\n\n## Conclusion\n\nFinal conclusion text.\n"

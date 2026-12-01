@@ -72,12 +72,17 @@ def redact(message):
 
 
 class ProviderError(RuntimeError):
-    def __init__(self, message, retryable=False, delay=1, output_limit=False, status=None):
+    def __init__(self, message, retryable=False, delay=1, output_limit=False, status=None, category=None):
         super().__init__(message)
         self.retryable = retryable
         self.delay = delay
         self.output_limit = output_limit
         self.status = status
+        self.category = category or ({400: "invalid_response" if retryable else "invalid_request", 401: "authentication",
+                          402: "credits", 403: "permission", 404: "model_configuration", 413: "context_length",
+                          429: "rate_limit"}.get(status) or ("unavailable" if status else "transport"))
+        if output_limit:
+            self.category = "output_limit"
 
 
 def response_error(provider, model, code, body, retry_after=None):
@@ -96,7 +101,8 @@ def response_error(provider, model, code, body, retry_after=None):
              404: "Check the configured model ID.", 429: "Rate limit or quota reached; try again later."}
     retryable = code in (408, 429, 500, 502, 503, 504) or (code == 400 and "json" in str(detail).lower())
     try:
-        delay = min(5, max(0, float(retry_after or 1)))
+        suggested = re.search(r"try again in ([0-9.]+)s", str(detail), re.I)
+        delay = max(0, float(retry_after or (suggested[1] if suggested else 1)))
     except ValueError:
         delay = 1
     return ProviderError(redact(f"{provider} / {model}: HTTP {code}. {detail} {hints.get(code, '')}"),
@@ -113,7 +119,7 @@ def complete(provider, role, system, payload, max_tokens=4096, model_override=No
                           {"Authorization": "Bearer " + api_key(provider), "Content-Type": "application/json",
                            "Accept": "application/json", "User-Agent": "DPR-Workspace/0.2"})
     try:
-        with request.urlopen(req, timeout=90) as response:
+        with request.urlopen(req, timeout=max(1, min(300, int(os.getenv("DPR_PROVIDER_TIMEOUT", "90"))))) as response:
             result = json.load(response)
     except error.HTTPError as exc:
         body = exc.read(16000).decode("utf-8", errors="replace")
@@ -121,7 +127,7 @@ def complete(provider, role, system, payload, max_tokens=4096, model_override=No
     except (error.URLError, TimeoutError, OSError):
         raise ProviderError(f"{provider} / {model}: Connection failed or timed out. Check network access.", True) from None
     except ValueError:
-        raise ProviderError(f"{provider} / {model}: Invalid API response.", True) from None
+        raise ProviderError(f"{provider} / {model}: Invalid API response.", True, category="invalid_response") from None
     if isinstance(result, dict) and result.get("error"):
         raw_code = result["error"].get("code", 502) if isinstance(result["error"], dict) else 502
         code = int(raw_code) if str(raw_code).isdigit() else 502
@@ -140,7 +146,7 @@ def complete(provider, role, system, payload, max_tokens=4096, model_override=No
             raise ValueError("Expected an object")
         return parsed
     except (KeyError, IndexError, TypeError, AttributeError, ValueError):
-        raise ProviderError(f"{provider} / {model}: Model did not return a valid JSON object.", True) from None
+        raise ProviderError(f"{provider} / {model}: Model did not return a valid JSON object.", True, category="invalid_response") from None
 
 
 def llm(role, system, payload, report=None):
@@ -159,6 +165,8 @@ def llm(role, system, payload, report=None):
                 if report:
                     report(str(exc))
                 if not exc.retryable or attempt:
+                    break
+                if exc.delay > 60:
                     break
                 time.sleep(exc.delay)
     raise RuntimeError("All configured providers failed. " + " | ".join(dict.fromkeys(failures)))

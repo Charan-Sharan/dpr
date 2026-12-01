@@ -17,7 +17,7 @@ class ScholarshipTests(unittest.TestCase):
         database = patch.object(core, "DB", Path(directory.name) / "test.sqlite3")
         database.start()
         self.addCleanup(database.stop)
-        env = patch.dict(os.environ, {"GROQ_API_KEY": "test-only", "OPEN_ROUTER_API_KEY": "test-only"})
+        env = patch.dict(os.environ, {"DPR_EXECUTION_POLICY": "legacy", "GROQ_API_KEY": "test-only", "OPEN_ROUTER_API_KEY": "test-only"})
         env.start()
         self.addCleanup(env.stop)
         core.ensure_projects()

@@ -154,6 +154,7 @@ def select(sources, query, selected_ids=()):
         if size + len(passage["text"]) > 10000:
             continue
         result.append({"source_id": source["id"], "title": source["title"], "url": source.get("url"),
+                       "doi": source.get("doi"), "retrieved_at": source.get("retrieved_at"),
                        "access_level": source.get("access_level", "uploaded_text"), **passage})
         size += len(passage["text"])
         if len(result) >= 8:

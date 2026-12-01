@@ -8,10 +8,17 @@ import core
 import evidence
 
 VERSION = 1
-STRUCTURAL_OPERATIONS = ("set_title", "move_section", "create_sections")
+STRUCTURAL_OPERATIONS = ("set_title", "move_section", "create_sections", "rename_section")
 
 
 def phase(s, job, task, value, participant=None):
+    if job.get("policy", "legacy") != "legacy":
+        now = time.time()
+        if "stage_started" in task:
+            durations = task.setdefault("stage_seconds", {})
+            prior = task.get("phase", "created")
+            durations[prior] = durations.get(prior, 0) + max(0, now - task["stage_started"])
+        task["stage_started"] = now
     task["phase"] = value
     job["phase"] = value
     job["current_speaker"] = participant["perspective"] if participant else None
@@ -34,18 +41,20 @@ def prepare(s, job, task):
     phase(s, job, task, "preparing_evidence")
     state = task.setdefault("evidence", {"queries": [], "fetched": [], "failures": [], "discoveries": []})
     if "preparation" not in task:
+        def validate_plan(result):
+            if (result.get("kind") not in ("editorial", "hypothesis", "factual")
+                    or not isinstance(result.get("queries"), list)
+                    or not all(isinstance(q, str) for q in result["queries"])
+                    or not isinstance(result.get("missing_evidence"), list)
+                    or not all(isinstance(q, str) for q in result["missing_evidence"])):
+                raise ValueError("Invalid evidence preparation; retry before drafting")
         result = s.model_call(job, "planner",
             "Prepare evidence before writing. Return {kind:'editorial'|'hypothesis'|'factual', "
             "queries:[string], missing_evidence:[string], rationale:string}. Use at most three focused scholarly search queries "
             "only where supplied evidence is insufficient for factual claims. Editorial changes need no search. "
             "Never search for private researcher data. Missing study results require researcher input, not web substitution.",
-            dict(s.context(job), instruction=task["instruction"]), purpose="evidence_plan")
-        if (result.get("kind") not in ("editorial", "hypothesis", "factual")
-                or not isinstance(result.get("queries"), list)
-                or not all(isinstance(q, str) for q in result["queries"])
-                or not isinstance(result.get("missing_evidence"), list)
-                or not all(isinstance(q, str) for q in result["missing_evidence"])):
-            raise ValueError("Invalid evidence preparation; retry before drafting")
+            dict(s.context(job), instruction=task["instruction"]), purpose="evidence_plan", validate=validate_plan)
+        validate_plan(result)
         task["preparation"] = result
         s.save(job)
     for query in task["preparation"]["queries"][:3]:
@@ -193,12 +202,12 @@ def section_candidate(response, section, job):
     return matches[0] if len(matches) == 1 else None
 
 
-def contribute(s, job, task, section):
+def contribute(s, job, task, section, writer=None):
     index = task.get("contributor_index", 0)
-    panel = turn_order(job, task)
+    panel = [writer] if writer else turn_order(job, task)
     while index < len(panel):
         participant = panel[index]
-        phase(s, job, task, "sequential_discussion", participant)
+        phase(s, job, task, ("revising" if task.get("proposal") else "drafting") if writer else "sequential_discussion", participant)
         current = task.get("proposal")
         instructions = (
             "Return {section_id,operation:'append'|'replace_block'|'replace_section',block_id:null|string,text,claims:[{text,citations:[{source_id,passage_id,quote}]}],rationale:string,objections:[string],assumptions:[string],alternatives:[string],open_questions:[string]}. "
@@ -218,14 +227,31 @@ def contribute(s, job, task, section):
             "If the request cannot be meaningfully addressed without specific researcher data return {needs_input:string}. "
             "When the author's request covers several sections, this turn reviews section.id only. "
             "Use the supplied section heading and ID. For a section edit, put only the revised prose belonging in that section in text. The instruction is a drafting goal, not verified evidence. Leave other sections to their own turns.")
+        if writer:
+            start = instructions.index("SEQUENTIAL CONTRIBUTION")
+            instructions = instructions[:start] + ("You are the primary writer. Make the smallest sufficient change. Prefer replace_block for localized edits. Address unresolved findings when revising. " + instructions[instructions.index("You are only the current participant"):])
         payload = dict(task_context(s, job, task), section=section, proposal=current, selection=job.get("selection") if not task.get("answer") else None,
                  perspective=participant["perspective"], earlier_contributions=[
                      {"participant": entry["participant"], "perspective": entry["perspective"],
                       "rationale": entry["proposal"].get("rationale", ""),
                       "objections": entry["proposal"].get("objections", [])}
                      for entry in task.get("candidate_history", [])[-len(panel):]])
+        def validate_draft(result):
+            if isinstance(result.get("needs_input"), str) and result["needs_input"].strip():
+                return
+            candidate = (dict(result, section_id=section["id"], operation="replace_section")
+                         if task.get("answer") else section_candidate(result, section, job))
+            problem = core.validate_proposal(candidate, section)
+            if not problem and payload["selection"]:
+                problem = core.validate_selection_proposal(candidate, payload["selection"], section)
+            if problem:
+                raise ValueError(problem)
+            if not isinstance(candidate.get("rationale"), str) or not candidate["rationale"].strip():
+                raise ValueError("Explain the proposed change in rationale")
+            if not isinstance(candidate.get("objections"), list) or any(not isinstance(x, str) for x in candidate["objections"]):
+                raise ValueError("Supply an objections array of strings")
         for attempt in range(2):
-            result = s.model_call(job, "writer", instructions, payload, participant, purpose="contribution")
+            result = s.model_call(job, "writer", instructions, payload, participant, purpose="contribution", validate=validate_draft if writer else None)
             question = result.get("needs_input") if isinstance(result, dict) else None
             if isinstance(question, str) and question.strip():
                 if task.get("answer"):
@@ -281,7 +307,10 @@ def contribute(s, job, task, section):
                     citation["passage_id"] = matches[0]
         with core.LOCK:
             s.guard(job["id"], job["revision"])
+            result.pop("related_patches", None)
             task["proposal"] = result
+            if writer:
+                task.update(revision_pending=False, reviews={})
             task.pop("consensus", None)
             for objection in result["objections"]:
                 issue(task, objection, origin="participant", participant=participant["id"])
@@ -363,6 +392,9 @@ def run(s, job, task):
     section = section or {"id": task.get("section_id", "answer"), "heading": task.get("heading", ""), "blocks": []}
     if task.get("answer"):
         section = {"id": "answer", "heading": "Answer", "blocks": []}
+    if job.get("policy", "legacy") != "legacy":
+        import adaptive
+        return adaptive.run(s, job, task, section, current)
     structural = task["operation"] in STRUCTURAL_OPERATIONS
     if task["operation"] == "create_sections":
         template = core.section_template(task, current)
@@ -441,11 +473,13 @@ def answer(s, job, instruction=None):
     task = job.setdefault("answer_task", dict(id=core.uid(), instruction=instruction or job["objective"],
         operation="answer", section_id="answer", answer=True, status="created", depends_on=[]))
     run(s, job, task)
-    job["checkpoint"] = {"summary": task["proposal"]["text"] if task.get("status") == "agreed" else task.get("reason", "Discussion requires more input"),
+    job["checkpoint"] = {"summary": task["proposal"]["text"] if task.get("status") in ("agreed", "delivered") else task.get("reason", "Discussion requires more input"),
                          "disagreements": [i["text"] for i in task.get("issues", []) if i["status"] == "open"],
                          "missing_evidence": task.get("preparation", {}).get("missing_evidence", []),
                          "choices": ["Explain which conclusion you accept and what evidence would change your view."]}
     job.update(status="awaiting_input", summary="Agreed answer; researcher judgment required" if task["status"] == "agreed" else task.get("reason", "More input required"), current_speaker=None)
+    if task["status"] == "delivered":
+        job.update(status="completed", summary="Answer ready for researcher review.")
     with core.LOCK:
         s.guard(job["id"], job["revision"])
         core.put("job", job)

@@ -6,6 +6,7 @@ import { stamp } from '@/lib/api'
 import type { Job } from '@/types'
 
 function sessionSummary(job: Job) {
+  if (job.answer_task?.routing) return job.summary || job.status
   switch (job.answer_task?.status) {
     case 'agreed':
       return job.answer_task.approval_ready
@@ -90,7 +91,7 @@ export function Chat({
           {job.checkpoint?.summary && (
             <div className="chat-message chat-summary">
               <strong>
-                {job.answer_task?.status === 'agreed' && job.answer_task.approval_ready
+                {job.answer_task?.routing ? (job.answer_task?.status === 'delivered' ? 'Research answer' : 'Researcher input needed') : job.answer_task?.status === 'agreed' && job.answer_task.approval_ready
                   ? 'Agreed answer · researcher judgment required'
                   : job.answer_task?.status === 'agreed'
                     ? 'Earlier agreement · document or evidence changed'

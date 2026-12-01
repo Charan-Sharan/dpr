@@ -17,6 +17,7 @@ import core
 import providers
 import evidence
 import protocol
+import adaptive
 import sys
 
 SCHEMA = 2
@@ -67,7 +68,7 @@ def settings(value):
     if type(value) is not bool:
         raise ValueError("enabled must be a boolean")
     if not value:
-        raise ValueError("Shared discussion and unanimous agent review are required for this workspace")
+        raise ValueError("Use a workspace execution policy to configure research review")
     with core.LOCK:
         if any(j["status"] in ("queued", "running") for j in core.all_items("job")):
             raise ValueError("Pause or finish the current request first")
@@ -140,6 +141,7 @@ def create(prompt, mode="auto", selection=None, source_ids=None, allow_all=False
                    at=time.time(), status="queued", revision=0, tasks=[], turns=[], activity=[], sequence=0,
                    panel=default_panel(), memory_ids=[], queue=[], round=1, calls=0, contributions=0,
                    counts={}, last_spoke={}, initial=[], summary="Queued", document_version=core.paper()["id"])
+        job.update(adaptive.configuration())
         if context_session_id is not None:
             get(context_session_id)  # Validate provenance in the current project.
         job["context_session_id"] = context_session_id
@@ -209,7 +211,11 @@ def bounded(value, limit=5000):
 def request_payload(payload, purpose, compact=False):
     """Reserve exact review material first; shed redundant context to fit the budget."""
     protected = ("proposal", "section", "instruction", "objective", "selection") if purpose in (
-        "consensus", "contribution", "evidence_audit") else ()
+        "consensus", "contribution", "evidence_audit", "candidate_review", "coordinated_draft") else ()
+    if purpose in ("candidate_review","coordinated_draft"):
+        protected += ("paper_sections", "candidate_id", "targets", "researcher_feedback")
+    if purpose == "contribution" and payload.get("previous_feedback"):
+        protected += ("previous_feedback",)
     if purpose == "revision_plan":
         protected += ("prompt",)
     if purpose == "review_passage":
@@ -225,10 +231,13 @@ def request_payload(payload, purpose, compact=False):
     for key in ("earlier_contributions", "shared_discussion", "turns", "memory", "previous_feedback", "document"):
         if size() <= 24000 and not compact:
             break
-        result.pop(key, None)
+        if key not in protected:
+            result.pop(key, None)
     # Prefer cited passages; drop only whole, uncited passages when space is scarce.
+    proposal = payload.get("proposal") or {}
     citations = {(c.get("source_id"), c.get("passage_id"))
-                 for claim in (payload.get("proposal") or {}).get("claims", [])
+                 for patch in [proposal, *proposal.get("related_patches", [])]
+                 for claim in patch.get("claims", [])
                  for c in claim.get("citations", [])}
     if isinstance(sources, list):
         for index in range(len(sources) - 1, -1, -1):
@@ -242,40 +251,93 @@ def request_payload(payload, purpose, compact=False):
     return result
 
 
-def model_call(job, role, system, payload, participant=None, purpose="reasoning"):
+def check_stage_response(purpose, result):
+    if purpose == "intent" and result.get("mode") not in (*MODES[1:], "clarify"):
+        raise ValueError("Choose a supported request mode")
+    required_text = {"review_passage": "text", "review_synthesis": "summary"}.get(purpose)
+    if required_text and (not isinstance(result.get(required_text), str) or not result[required_text].strip()):
+        raise ValueError("Provide a nonempty " + required_text)
+
+
+def model_call(job, role, system, payload, participant=None, purpose="reasoning", validate=None):
     """Count *every* attempt, including fallback and retry, before network I/O."""
     save(job)
     order = providers.provider_order(role)
     if participant and participant["provider"] in order:
         order.sort(key=lambda p: p != participant["provider"])
     if not order:
-        raise ValueError("Configure a provider key before starting a session")
+        raise providers.ProviderError("Configure a provider key before continuing")
     payload = request_payload(payload, purpose)
     errors = []
+    reviewing = purpose == "candidate_review"
+    # Resume only the correction for this candidate and reviewer. Never reuse rejected output.
+    review_correction = ""
+    if reviewing:
+        prior = next((e for e in reversed(job["activity"]) if e["kind"] == "provider_error"
+                      and e.get("candidate_id") == payload["candidate_id"] and e.get("reviewer_role") == role), {})
+        review_correction = prior.get("review_correction", "")
     routes = [(provider, participant["model"] if participant and provider == participant["provider"]
                else providers.model_for(provider, role), False) for provider in order]
     default_tokens = 512 if purpose == "intent" else 6000 if purpose == "contribution" else 3000
     for provider, model, constrained in routes:
+        route_key = provider + "/" + model
+        if job.get("cooldowns", {}).get(route_key, 0) > time.time():
+            errors.append(route_key + ": waiting for provider rate limit to reset")
+            continue
         output_tokens = min(default_tokens, 1500) if constrained else default_tokens
         route_payload = payload
-        for attempt in range(2):
+        tries = adaptive.integer("DPR_ROUTE_ATTEMPTS", 2, 1, 3)
+        for attempt in range(tries):
+            request_system = POLICY + system
+            review_scope = {}
+            if reviewing:
+                # This is the final wire payload, including any compact retry. Keep the
+                # allowlist out of the payload packer's truncation and filtering steps.
+                passage_ids = [source["id"] for source in route_payload["sources"]]
+                review_scope = dict(candidate_id=route_payload["candidate_id"], reviewer_role=role,
+                                    passage_ids=passage_ids)
+                request_system += (" Return concise JSON. For evidenceReferences copy only exact strings "
+                                   "from this list of passage IDs: " + json.dumps(passage_ids) +
+                                   ". Source IDs are different. If support is missing, report the finding "
+                                   "with an empty array. " + review_correction)
             with core.LOCK:
                 current = guard(job["id"], job["revision"])
-                if current["calls"] >= 40:
+                if (current.get("timeout_seconds") and current.get("window_started_at") and
+                        time.time() - current["window_started_at"] >= current["timeout_seconds"]):
+                    current.update(status="paused", summary="Execution time limit reached. Continue from the saved checkpoint.")
+                    core.put("job", current)
+                    raise Halt()
+                if current["calls"] >= current.get("call_limit", 40):
                     current.update(status="paused", summary="Round call limit reached. Continue explicitly.")
                     core.put("job", current)
                     raise Halt()
                 current["calls"] += 1
-                record(current, "provider", f"Calling {provider} / {model}", purpose=purpose, max_output_tokens=output_tokens)
+                record(current, "provider", f"Calling {provider} / {model}", purpose=purpose, task_id=job.get("active_task_id"), max_output_tokens=output_tokens, **review_scope)
                 core.put("job", current)
             usage = []
+            call_started = time.monotonic()
             try:
-                result = providers.complete(provider, role, POLICY + system, route_payload,
+                result = providers.complete(provider, role, request_system, route_payload,
                     max_tokens=output_tokens,
                     model_override=model, usage_callback=usage.append)
+                if reviewing or validate or job.get("policy", "legacy") != "legacy":
+                    try:
+                        check_stage_response(purpose, result)
+                        if reviewing:
+                            result = dict(result, findings=adaptive.findings(result, role, set(passage_ids)))
+                        if validate:
+                            validate(result)
+                    except ValueError as exc:
+                        if reviewing:
+                            review_correction = "Correct the previous response. " + providers.redact(str(exc))
+                        else:
+                            route_payload = dict(route_payload, format_correction=str(exc))
+                        raise providers.ProviderError("Invalid structured response: " + str(exc),
+                                                      retryable=True, category="invalid_response") from exc
                 with core.LOCK:
                     current = guard(job["id"], job["revision"])
-                    record(current, "usage", "Provider response", provider=provider, model=model,
+                    record(current, "usage", "Provider response", provider=provider, model=model, task_id=job.get("active_task_id"),
+                           duration_seconds=time.monotonic() - call_started, purpose=purpose,
                            usage=usage[0] if usage and usage[0] else {"estimated_input_tokens": len(json.dumps(route_payload)) // 4},
                            estimated=not bool(usage and usage[0]))
                     if participant:
@@ -290,24 +352,38 @@ def model_call(job, role, system, payload, participant=None, purpose="reasoning"
                 return result
             except providers.ProviderError as exc:
                 errors.append(str(exc))
+                if reviewing:
+                    if exc.output_limit:
+                        review_correction = ("The previous generation reached its output cap. Start with the JSON "
+                                             "object and keep the summary and each finding brief.")
+                    review_scope["review_correction"] = providers.redact(review_correction)
                 with core.LOCK:
                     current = guard(job["id"], job["revision"])
-                    record(current, "provider_error", str(exc))
+                    record(current, "provider_error", providers.redact(str(exc)), task_id=job.get("active_task_id"), purpose=purpose, provider=provider, model=model, status=exc.status, failure_category=exc.category, duration_seconds=time.monotonic() - call_started, usage=usage[0] if usage else None, **review_scope)
                     core.put("job", current)
+                if exc.status == 429 and job.get("policy", "legacy") != "legacy":
+                    job.setdefault("cooldowns", {})[route_key] = time.time() + exc.delay
+                    save(job)
                 if exc.status in (402, 429) and not constrained:
                     # Try a configured alternate model with a shorter reply budget.
                     fallback = providers.model_for(provider)
-                    routes.append((provider, fallback, True))
+                    if fallback != model or job.get("policy", "legacy") == "legacy":
+                        routes.append((provider, fallback, True))
                     break
                 oversized = "413" in str(exc) or "too large" in str(exc).lower()
                 if oversized:
                     route_payload = request_payload(route_payload, purpose, compact=True)
                 if exc.output_limit:
                     output_tokens = min(output_tokens * 2, 12000)
-                if attempt or not (exc.retryable or oversized or exc.output_limit):
+                if attempt + 1 >= tries or not (exc.retryable or oversized or exc.output_limit):
                     break
                 if exc.retryable:
-                    time.sleep(min(exc.delay, 2))
+                    if exc.delay > 60 or exc.status == 429:
+                        break
+                    time.sleep(max(exc.delay, 2 ** attempt))
+    if job.get("policy", "legacy") != "legacy":
+        stage = role.replace("_", " ").capitalize() if reviewing else purpose.replace("_", " ").capitalize()
+        raise providers.ProviderError(f"{stage} pending. {errors[-1]}")
     raise ValueError("All configured providers failed: " + " | ".join(dict.fromkeys(errors)))
 
 
@@ -347,7 +423,7 @@ def context(job, independent=False):
     memory = [dict({k: v for k, v in m.items() if k != "history"}, stale=m["version_id"] != core.paper()["id"]) for m in memory]
     memory = [m for m in memory if not (m["stale"] and m["kind"] == "claim")]
     return dict(objective=job["objective"], document=core.document_outline(core.paper()),
-                shared_discussion=job.get("shared_context", shared_history(job["id"])),
+                shared_discussion=job["shared_context"] if "shared_context" in job else shared_history(job["id"]),
                 memory=memory[:20], sources=evidence.select(sources, job["objective"], job["source_ids"]),
                 turns=[] if independent else job["turns"][-8:])
 
@@ -412,7 +488,15 @@ def present_session(job):
             job["summary"] = "Paused: " + providers.redact(error) + " Use Continue pending work to retry from the saved checkpoint."
     current_version = core.paper()["id"]
     for task in job.get("tasks", []) + ([job["answer_task"]] if job.get("answer_task") else []):
-        task["approval_ready"] = core.unanimous(task, job) and task.get("reviewed_version") == current_version
+        task["override_ready"] = core.ready(task, job, True) if task.get("routing") else False
+        if task.get("routing") and task["status"] == "awaiting_approval":
+            if task.get("reviewed_version") != current_version:
+                task.update(status="blocked", phase="version_conflict", reason="The paper changed. Request revision against the current version.")
+                revision_outcome(job)
+            elif task.get("evidence_snapshot") != evidence.snapshot(core.source_context()):
+                task.update(status="blocked", phase="evidence_changed", reason="Sources changed. Request revision using the current evidence.")
+                revision_outcome(job)
+        task["approval_ready"] = core.ready(task, job) and task.get("reviewed_version") == current_version
     if (job.get("mode") == "revise" and job["status"] in ("awaiting_input", "awaiting_approval", "completed")
             and job.get("tasks") and not job.get("checkpoint")
             and all(t["status"] in ("committed", "rejected", "superseded") for t in job["tasks"])):
@@ -432,6 +516,9 @@ def snapshot():
 def control(session_id, action, text="", panel=None, reply_to=None):
     with core.LOCK:
         job = get(session_id)
+        study_record = action == "study_record"
+        if study_record:
+            action = "inject"
         if action in ("inject", "redirect", "turn", "continue") and (not isinstance(text, str) or not text.strip() or len(text) > 12000):
             raise ValueError("Provide a contribution or redirect objective up to 12,000 characters")
         if action == "pause":
@@ -456,6 +543,8 @@ def control(session_id, action, text="", panel=None, reply_to=None):
                 if task.get("status") in ("needs_input", "blocked"):
                     reset_consensus(task)
                     task["status"] = "created"
+                if task.get("status") == "disputed" and task.get("routing"):
+                    raise ValueError("Request a revision with instructions or decide on the disputed proposal.")
                 if task.get("status") == "disputed":
                     task["previous_feedback"] = dict(proposal=task.get("proposal"), votes=task.get("consensus", {}).get("votes", []), audit=task.get("audit"))
                     task.update(status="created", contributor_index=0, consensus_round=task.get("consensus_round", 1) + 1,
@@ -473,10 +562,10 @@ def control(session_id, action, text="", panel=None, reply_to=None):
                 raise ValueError("Pause the other active session first")
             if reply_to and not any(t["id"] == reply_to for t in job["turns"]):
                 raise ValueError("Reply target is not in this session")
-            if job["calls"] >= 40 and action not in ("continue", "redirect", "turn", "inject"):
+            if job["calls"] >= job.get("call_limit", 40) and action not in ("continue", "redirect", "turn", "inject"):
                 raise ValueError("Round limit reached; use Continue with an objective")
             # A human reply remains valid at a checkpoint without silently buying another round.
-            checkpoint_reply = action in ("turn", "inject") and (job["calls"] >= 40)
+            checkpoint_reply = action in ("turn", "inject") and (job["calls"] >= job.get("call_limit", 40))
             if text:
                 if job.get("answer_task"):
                     job.setdefault("answer_history", []).append(job.pop("answer_task"))
@@ -485,7 +574,9 @@ def control(session_id, action, text="", panel=None, reply_to=None):
                 for task in job["tasks"]:
                     if task["status"] not in ("committed", "rejected", "superseded"):
                         reset_consensus(task)
-                        task.update(status="created", feedback=text.strip())
+                        task["status"] = "created"
+                        if not study_record:
+                            task["feedback"] = text.strip()
                 turn = dict(id=core.uid(), role="researcher", text=text.strip(), at=time.time(), reply_to=reply_to)
                 job["turns"].append(turn)
                 add_memory(job, "decision" if action == "redirect" else "open_question", text,
@@ -531,8 +622,8 @@ def control(session_id, action, text="", panel=None, reply_to=None):
         elif action == "finalize":
             if job["status"] == "completed":
                 return job
-            if job.get("answer_task") and not core.unanimous(job["answer_task"], job):
-                raise ValueError("The final answer needs fresh unanimous review")
+            if job.get("answer_task") and not core.ready(job["answer_task"], job):
+                raise ValueError("The final answer needs fresh review")
             if not job.get("checkpoint") or job["status"] in ("queued", "running"):
                 raise ValueError("Wait for a review checkpoint first")
             if job.get("review_version", job["document_version"]) != core.paper()["id"]:
@@ -547,8 +638,15 @@ def control(session_id, action, text="", panel=None, reply_to=None):
             job.update(recommend_panel=True, status="queued", revision=job["revision"] + 1)
         else:
             raise ValueError("Unknown session action")
-        record(job, "human", action, text=text)
-        core.put("job", job)
+        with core.connect() as db:
+            if study_record:
+                source = dict(id=core.uid(), title="Researcher study record", text=text.strip(), at=time.time(),
+                              access_level="researcher_observation", origin_session=job["id"])
+                core.put("evidence", source, db)
+                job["source_ids"] = [source["id"], *job["source_ids"]]
+                record(job, "evidence", "Researcher supplied a study record", source_id=source["id"])
+            record(job, "human", action, text=text)
+            core.put("job", job, db)
         return job
 
 
@@ -559,7 +657,7 @@ def discussion(job):
 def reset_consensus(task):
     if task.get("proposal"):
         task.setdefault("attempts", []).append(copy.deepcopy({k: v for k, v in task.items() if k != "attempts"}))
-    for key in ("proposal", "consensus", "consensus_round", "reviewed_version", "review", "reviews", "diff", "audit", "audit_hash", "contributor_index", "evidence_ready", "preparation", "cycle_limit"):
+    for key in ("routing", "candidate_id", "validation", "diagnostics", "previous_feedback", "source_passages", "finished_at", "stage_started", "review_history", "revision_pending", "outcome", "simple_edit", "proposal", "consensus", "consensus_round", "reviewed_version", "review", "reviews", "diff", "audit", "audit_hash", "contributor_index", "evidence_ready", "preparation", "cycle_limit"):
         task.pop(key, None)
 
 
@@ -629,7 +727,7 @@ def commit_candidate(task, job, researcher_override=False):
         if task.get("operation") != "revise_section":
             raise ValueError("Researcher override is limited to substantive section text edits")
         return core.commit(task, job, researcher_override=True)
-    commit = {"set_title": core.commit_title, "move_section": core.commit_move,
+    commit = {"set_title": core.commit_title, "rename_section": core.commit_title, "move_section": core.commit_move,
               "create_sections": core.commit_sections}.get(task["operation"], core.commit)
     return commit(task, job)
 
@@ -644,17 +742,35 @@ def revision_tasks(job):
         sources = core.all_items("evidence")
         selected = [source for source in sources if source["id"] in job["source_ids"]]
         passages = evidence.select(selected or sources, job["objective"], job["source_ids"])
+        def check_plan(result):
+            try:
+                core.validate_plan(copy.deepcopy(result), job["objective"], core.paper(), job.get("selection"))
+            except core.MissingSectionTarget:
+                # The shared planner can correct this ambiguity or ask for a specific target.
+                return
+
         token = core.MODEL_CALL.set(lambda role, system, payload: model_call(job, role, system,
             dict(payload, sources=passages, shared_discussion=job.get("shared_context", []),
                  researcher_turns=[t for t in job["turns"] if t["role"] == "researcher"][-6:]),
-            purpose="revision_plan"))
+            purpose="revision_plan", validate=check_plan if job.get("policy", "legacy") != "legacy" else None))
         run_token = core.RUN.set(job["id"])
         try:
-            tasks = core.plan_tasks(job["objective"], core.paper(), job["selection"],
-                                    [{"id": source["id"], "title": source["title"]} for source in selected])
+            direct = adaptive.literal_target(job["objective"], core.paper(), job["selection"]) if job.get("policy", "legacy") != "legacy" else None
+            rename = (adaptive.heading_task(job["objective"], core.paper())
+                      if not job.get("selection") and job.get("policy", "legacy") != "legacy" else None)
+            if rename:
+                tasks = [rename]
+            elif direct:
+                edit = dict(operation="revise_section", section_id=direct[0]["id"], instruction=job["objective"])
+                tasks = core.validate_plan({"tasks": [edit]}, job["objective"], core.paper(), job["selection"])
+            else:
+                tasks = core.plan_tasks(job["objective"], core.paper(), job["selection"],
+                                        [{"id": source["id"], "title": source["title"]} for source in selected])
         finally:
             core.MODEL_CALL.reset(token)
             core.RUN.reset(run_token)
+        if job.get("policy","legacy") != "legacy":
+            tasks = adaptive.coordinate(tasks,job)
         if retry_clarification:
             for task in previous:
                 task["status"] = "superseded"
@@ -704,7 +820,7 @@ def review_document(job):
             key = section["id"] + ":" + str(index)
             if key in job.get("review_chunks", []):
                 continue
-            for participant in protocol.turn_order(job):
+            for participant in (protocol.turn_order(job) if job.get("policy","legacy") == "legacy" else job["panel"][:1]):
                 participant_key = key + ":" + participant["id"]
                 if participant_key in job.get("review_chunks", []):
                     continue
@@ -737,7 +853,7 @@ def review_document(job):
         batch = findings[start:start + 4]
         result = model_call(job, "methodology", "Return {summary:string,disagreements:[string],missing_evidence:[string],choices:[string]}. Compare this batch of section findings with the accumulated review: questions, methods, results, conclusions and terminology. Preserve earlier disagreements and missing evidence. Do not certify correctness.",
                             {"objective": job["objective"], "document": core.document_outline(version),
-                             "section_findings": batch, "accumulated_review": job.get("synthesis"), "coverage": job["coverage"]})
+                             "section_findings": batch, "accumulated_review": job.get("synthesis"), "coverage": job["coverage"]}, purpose="review_synthesis")
         if not isinstance(result.get("summary"), str):
             raise ValueError("Invalid cross-section review; prior coverage is preserved")
         job["synthesis"] = result
@@ -751,7 +867,7 @@ def review_document(job):
     protocol.answer(sys.modules[__name__], job, "Produce a final review report, not replacement paper text. "
                     "Preserve unresolved concerns and distinguish agreement on this report from correctness of the paper. " + job["objective"])
     job = get(job["id"])
-    job["synthesis_complete"] = job.get("answer_task", {}).get("status") == "agreed"
+    job["synthesis_complete"] = job.get("answer_task", {}).get("status") in ("agreed", "delivered")
     job.update(status="awaiting_input", summary="Review checkpoint; coverage and remaining concerns require researcher judgment")
     with core.LOCK:
         current = get(job["id"])
@@ -785,9 +901,15 @@ def decide(session_id, task_id, choice, rationale="", fingerprint=None):
             task.update(status="created", feedback=rationale)
             job["calls"] = 0
         elif choice in ("approve", "override"):
-            if fingerprint is not None and fingerprint != (task.get("consensus") or {}).get("fingerprint"):
+            if task.get("routing") and not fingerprint:
+                raise ValueError("Refresh the proposal before saving this candidate")
+            if fingerprint is not None and fingerprint != (task.get("candidate_id") or (task.get("consensus") or {}).get("fingerprint")):
                 raise ValueError("This proposal changed. Review the latest edit before saving.")
             if task.get("reviewed_version") != core.paper()["id"]:
+                if task.get("routing"):
+                    task.update(status="blocked", phase="version_conflict", reason="Paper changed. Request revision against the latest version.")
+                    revision_outcome(job)
+                    core.put("job", job)
                 raise ValueError("Document changed; request a fresh revision before approval")
             if choice == "approve" and task["status"] not in ("awaiting_approval", "disputed"):
                 raise ValueError("Resolve the validation issue before approving")
@@ -798,7 +920,9 @@ def decide(session_id, task_id, choice, rationale="", fingerprint=None):
                     raise ValueError("Explain why you are proceeding despite the panel's disagreement")
                 if fingerprint is None:
                     raise ValueError("Review the current proposal before overriding panel disagreement")
-                task["researcher_override"] = dict(rationale=rationale.strip(), at=time.time(),
+                if task.get("routing") and not core.ready(task, job, True):
+                    raise ValueError("This dispute is ineligible for override")
+                task["researcher_override"] = dict(candidate_id=fingerprint, reviews=copy.deepcopy(task.get("reviews", {})), rationale=rationale.strip(), at=time.time(),
                     consensus_round=task.get("consensus_round"),
                     dissent=[v["participant"] for v in (task.get("consensus") or {}).get("votes", []) if not v.get("approve")])
             task["researcher_rationale"] = rationale[:2000]
@@ -811,7 +935,7 @@ def decide(session_id, task_id, choice, rationale="", fingerprint=None):
             raise ValueError("Choose approve, override, reject or revise")
         record(job, "decision", choice, task_id=task_id, rationale=rationale[:2000])
         runnable = any(t["status"] in ("created", "waiting") and all(job["tasks"][d]["status"] == "committed" for d in t["depends_on"]) for t in job["tasks"])
-        if runnable and job["calls"] < 40 and not any(j["id"] != job["id"] and j["status"] in ("running", "queued") for j in core.all_items("job")):
+        if runnable and job["calls"] < job.get("call_limit", 40) and not any(j["id"] != job["id"] and j["status"] in ("running", "queued") for j in core.all_items("job")):
             job.update(status="queued", revision=job["revision"] + 1)
         else:
             revision_outcome(job)
@@ -827,6 +951,7 @@ def execute(session_id):
         if job["status"] != "queued":
             return
         job["status"] = "running"
+        job["window_started_at"] = time.time()
         core.put("job", job)
     try:
         if job.get("protocol_version") != protocol.VERSION:
@@ -869,11 +994,12 @@ def execute(session_id):
                 core.put("job", job)
             return
         if job["mode"] == "auto":
-            if core.move_task(job["objective"], core.paper()):
+            if core.move_task(job["objective"], core.paper()) or (job.get("policy", "legacy") != "legacy" and
+                    adaptive.literal_target(job["objective"], core.paper(), job.get("selection"))):
                 job["mode"] = "revise"
             else:
                 result = model_call(job, "planner", "Classify the request. Return {mode:'discuss'|'revise'|'review'|'clarify',question:string}. Choose clarify if inquiry versus editing is ambiguous. An explicit paper-title request is revise.",
-                                    {"prompt": job["objective"], "researcher_turns": [t for t in job["turns"] if t["role"] == "researcher"][-6:]})
+                                    {"prompt": job["objective"], "researcher_turns": [t for t in job["turns"] if t["role"] == "researcher"][-6:]}, purpose="intent")
                 mode = result.get("mode")
                 if mode == "clarify":
                     job.update(status="awaiting_input", summary=result.get("question") or "Do you want discussion or a document revision?")
@@ -899,7 +1025,8 @@ def execute(session_id):
             if not current:
                 return
             if current["revision"] == job["revision"] and current["status"] in ("queued", "running"):
-                current.update(status="failed", summary="Paused: " + providers.redact(str(exc)) +
+                provider_failure = isinstance(exc, providers.ProviderError)
+                current.update(status="paused" if provider_failure else "failed", summary="Paused: " + providers.redact(str(exc)) +
                                " Use Continue pending work to retry from the saved checkpoint.")
                 record(current, "error", providers.redact(str(exc)))
                 core.put("job", current)
@@ -932,6 +1059,27 @@ def launch(session_id):
     threading.Thread(target=worker, daemon=True).start()
 
 
+def execution_metrics(events):
+    events = list(events)
+    attempts = [e for e in events if e["kind"] == "provider"]
+    responses = [e for e in events if e["kind"] in ("usage", "provider_error")]
+    usages = [e["usage"] for e in responses if isinstance(e.get("usage"), dict)]
+    def reported_total(field):
+        values = [u[field] for u in usages if isinstance(u.get(field), (float, int))]
+        return sum(values) if values else None
+    return dict(attempts=len(attempts), failures=sum(e["kind"] == "provider_error" for e in responses),
+                provider_seconds=sum(e.get("duration_seconds", 0) for e in responses),
+                reported_input_tokens=reported_total("prompt_tokens"), reported_output_tokens=reported_total("completion_tokens"),
+                reported_cost=reported_total("cost"), calls_with_reported_usage=sum("prompt_tokens" in u for u in usages))
+
+
 def audit_export():
+    state = snapshot()
+    sessions = state["sessions"]
+    for session in sessions:
+        session["metrics"] = execution_metrics(session["activity"])
+        tasks = session["tasks"] + ([session["answer_task"]] if session.get("answer_task") else [])
+        for task in tasks:
+            task["metrics"] = execution_metrics(e for e in session["activity"] if e.get("task_id") == task["id"])
     return {"document_version": core.paper()["id"], "notice": "Researcher review is not a correctness certification.",
-            "sessions": snapshot()["sessions"], "memory": snapshot()["memory"], "sources": core.source_context()}
+            "sessions": sessions, "memory": state["memory"], "sources": core.source_context()}
