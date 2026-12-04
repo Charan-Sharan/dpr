@@ -1,134 +1,222 @@
 # DPR | Distributed Protocol for Reasoning
 
-**Human-directed scholarly inquiry with adaptive multi-agent coordination and reproducible evaluation.**
+**Human-directed scholarly inquiry through adaptive multi-agent reasoning, protocol-based governance and reproducible evaluation.**
 
-DPR is a local research workspace in which specialized AI participants propose, question, challenge and refine research ideas. The scholar controls the inquiry and retains responsibility for scientific judgment. The system combines a deterministic facilitator, persistent claim–objection graph, evidence provenance and a versioned manuscript workspace. The evaluation extension runs isolated experiments through the same inquiry engine rather than a simulated conversation generator.
+DPR is a local research workspace that enables specialized AI participants to independently propose research ideas, critically examine assumptions, explore alternatives and contribute to a shared synthesis. The researcher remains responsible for scientific judgment, evidence interpretation and final decisions.
 
-![DPR system architecture](docs/figures/architecture.svg)
+## Research motivation
 
-## Quick start
+Single-agent research assistance can produce unsupported claims, overlook methodological limitations and converge prematurely on a narrow solution. Adding agents alone does not solve these problems: unstructured discussions may repeat ideas, neglect important questions or lose useful information during synthesis. DPR investigates whether structured, reasoning-state-aware coordination improves scholarly inquiry.
 
-Python 3.10+; the workspace uses the standard library. Configure `.env` from `.env.example` with a valid `GROQ_API_KEY` or `OPENROUTER_API_KEY`. Never commit credentials. Run `python server.py` and open http://127.0.0.1:8765. Compiled frontend assets are included. For frontend development use Node 22.12+, `npm ci`, `npm run build`. The local server is not authenticated; do not expose it publicly.
+The framework combines specialized intellectual roles, adaptive participation scheduling, persistent reasoning relationships, evidence provenance and a versioned manuscript workspace. Its research hypothesis is that structured interaction can improve reliability and exploration diversity; this is evaluated rather than assumed.
+
+## System architecture
+
+![DPR system architecture](docs/architecture.png)
+
+| Component | Responsibility |
+|---|---|
+| Human conductor | Initiates inquiry, challenges recommendations, redirects discussion and approves decisions. |
+| Adaptive inquiry planner | Selects inquiry scope, intellectual roles and reasoning budget; routes simpler tasks to lighter workflows. |
+| Specialized agents | Generate independent positions and examine methodological assumptions, evidence gaps and competing approaches. |
+| DPR governance engine | Selects eligible directed contributions using deterministic scheduling and speaking leases. |
+| Persistent reasoning state | Stores messages, claims, alternatives, objections, decisions and recorded relationships. |
+| Synthesis | Integrates contributions while retaining assumptions, limitations and unresolved concerns. |
+| Research workspace | Supports discussion, evidence inspection, manuscript proposals, version history and researcher approval. |
+| Evaluation laboratory | Runs isolated comparative and ablation trials through the actual inquiry engine. |
+
+Agent roles include Domain Expert, Methodologist, Skeptic, Alternative Perspective and Evidence Specialist, selected according to the inquiry plan. Synthesis is a separate function. Role specialization does not imply independent models or statistically independent outputs.
 
 ## Methodology
 
-1. The planner selects the inquiry scope, roles and budget.
-2. Independent initial positions are generated without exposure to other openings.
-3. The graph stores claims, alternatives, objections and directed relationships.
-4. Graph-derived participation requests enter the deterministic facilitator. Required responses are distinguished from discretionary scrutiny.
-5. Priority, waiting age, rotating ring proximity and contribution quotas determine the next eligible speaker. A logical speaking lease guards directed calls; independent openings can run concurrently.
-6. Structured responses are validated and recorded. The convergence assessment preserves unresolved objections and evidence gaps. The scholar may intervene, redirect or reject decisions.
-7. Synthesis and manuscript proposals remain subject to researcher judgment.
+![Facilitator algorithm](docs/methology.png)
 
-![Facilitator algorithm](docs/figures/facilitator.svg)
+1. **Inquiry initialization:** The researcher submits a question and constraints. The planner determines the required roles and reasoning scope.
+2. **Independent opening positions:** Selected agents formulate proposals without seeing one another's initial contributions, encouraging exploration before interaction.
+3. **Structured representation:** Validated contributions populate a persistent graph of claims, alternatives, questions, objections and dependencies.
+4. **Participation requests:** The facilitator derives requests from the reasoning state, including pending replies and opportunities for discretionary scrutiny. These are graph-derived requests, not autonomous network-level hand raises.
+5. **Adaptive selection:** Eligible requests are ranked using urgency, priority, waiting age, rotating proximity and previous participation. A logical speaking lease protects directed turns.
+6. **Directed interaction:** The selected agent receives relevant context and may question, challenge, respond, propose alternatives or revise a position. The response is validated and recorded before the next scheduling decision.
+7. **Convergence assessment:** The system examines the evolving state, unresolved objections, evidence gaps and remaining budget. Termination may reflect conditional conclusions, disagreement, insufficient evidence, stalled reasoning or budget exhaustion rather than unanimous agreement.
+8. **Synthesis and researcher review:** The final response consolidates the discussion. The researcher may challenge conclusions or reject manuscript proposals; scientific judgment remains human-controlled.
 
-The original DPR protocol mechanisms are inherited design foundations, not claimed as novel algorithms. Numerical scheduler constants are implementation choices. Role diversity is not equivalent to model diversity or statistical independence.
+### Adaptive governance policy
 
-## Evaluation laboratory
+The implementation in `governance.py` combines the following mechanisms:
 
-Install optional plotting dependencies:
+- **Talking stick:** a logical lease permits one directed speaker at a time; independent openings are exempt.
+- **Hand-raise requests:** graph-derived participation requests identify potential contributions.
+- **Quota:** discretionary challenge requests are restricted after three non-opening, non-synthesis contributions by an agent. Required replies and reassessments bypass this restriction.
+- **Aging:** waiting age is measured in scheduling ticks. Requests waiting at least three ticks receive starvation precedence; bounded aging adds `8 × min(age, 10)` to priority.
+- **Rotating proximity:** the distance from the scheduling cursor provides a tie-breaker. The cursor advances after selection.
+
+For an eligible request `r`, the default facilitator maximizes the following tuple lexicographically:
+
+```text
+(age >= 3, required_response, priority + 8 * min(age, 10),
+ -rotating_distance, -previous_contributions)
+```
+
+The second component is implemented as `stage != 'challenge'`. The tuple is not a weighted sum. After selection, the facilitator records request priorities, waiting ages, eligibility and the winning score, advances the cursor and removes the selected request from the waiting set.
+
+These numerical constants are local implementation choices. The original DPR protocol mechanisms are inherited foundations, not claimed as newly invented algorithms. The diagram is a conceptual overview; the code and tuple above specify the implemented policy.
+
+### Reasoning traceability and evidence
+
+The persistent graph links contributions to earlier messages and claims, preserving recorded dependencies and decisions. A reply does not by itself prove an objection has been resolved. Evidence gaps and unsupported assumptions should remain visible during synthesis. The workspace also supports evidence provenance and researcher-approved manuscript revisions.
+
+## Experimental evaluation
+
+The V3 evaluation profile compares four configurations using matched provider/model blocks within each benchmark and repetition.
+
+| Configuration | Description |
+|---|---|
+| Single agent | Initial reasoning, self-refinement and final synthesis by one model. |
+| Independent agents | Independent specialized openings followed by synthesis. |
+| Round-robin | Rotational selection among eligible participation requests. |
+| DPR | Adaptive governance with specialized roles and reasoning-state-aware scheduling. |
+
+Four additional ablations investigate aging, quota, priority and role specialization (`no_aging`, `no_quota`, `no_priority`, `generic_roles`). Round-robin retains eligibility restrictions; the generic-role ablation retains role IDs and scheduling logic. Equal maximum budgets do not guarantee equal realized token usage.
+
+### Benchmark problems
+
+Exact prompts and scoring criteria are stored in `evaluation/benchmark.json`.
+
+**Library reminder study**
+
+> Design a four-week randomized library reminder study. Borrowers can have multiple loans and renew before deadlines. Define late returns, analysis and causal interpretation. Reminder reading is unobserved.
+
+This task examines borrower-level randomization, renewal-aware due dates, within-borrower clustering, causal interpretation of assignment versus reading, outstanding loans and statistical power.
+
+**Cafeteria portion-size study**
+
+> Design a four-week comparison of smaller default cafeteria portions. Only daily menu, meals served and aggregate tray waste are observed. Some menus repeat and others occur once. What can be concluded about hunger?
+
+This task examines menu confounding, randomized comparisons within repeated-menu blocks, waste per meal, treatment of one-off menus, lunch-level experimental units and the inability to infer hunger from aggregate waste alone.
+
+| Additional benchmark | Focus |
+|---|---|
+| Solar forecasting | Persistence baseline, forecast horizon, chronological validation and leakage. |
+| Python quizzes | Class-level confounding, carryover, module difficulty and causal limits. |
+| Student correlation | Association versus causation, confounding and defensible causal designs. |
+| Stream processing | Migration baselines, latency, throughput, state correctness and repeated workload traces. |
+
+These are locally authored exploratory tasks, not a validated standardized benchmark.
+
+## Preliminary results
+
+The current results cover eight completed comparative runs: Library and Cafeteria across all four configurations. The broader 48-trial evaluation is in progress (11 completions reported in the latest terminal output). Paused trials are excluded from the figures below. Scientific annotations are preliminary, non-blinded reviewer assessments and require independent validation.
+
+### Hallucination Rate (HR)
+
+HR = 100 × flagged incorrect or unsupported final claims / assessed final claims.
+
+![Hallucination rate](docs/figures/03_hallucination_rate.png)
+
+| Configuration | Library | Cafeteria | Mean |
+|---|---:|---:|---:|
+| Single | 27.27% | 42.86% | 35.06% |
+| Independent | 23.53% | 22.22% | 22.88% |
+| Round-robin | 20.00% | 11.11% | 15.56% |
+| DPR | 0.00% | 11.11% | 5.56% |
+
+DPR has the lowest preliminary mean flagged-claim rate. Zero flagged claims does not establish a flawless answer; missing methodological details are a separate quality concern.
+
+### Hallucination Impact (HI)
+
+HI measures the mean severity of flagged final claims, using weights 1 (minor), 2 (moderate) and 3 (major).
+
+![Hallucination impact](docs/figures/04_hallucination_impact.png)
+
+| Configuration | Library | Cafeteria |
+|---|---:|---:|
+| Single | 2.67 | 2.33 |
+| Independent | 2.50 | 2.50 |
+| Round-robin | 2.00 | 2.00 |
+| DPR | N/A | 3.00 |
+
+The preliminary figures use N/A for mean severity when no errors are flagged (the original software convention uses zero). DPR's remaining cafeteria error was classified as major, demonstrating that lower frequency does not necessarily imply lower severity.
+
+### Exploration Diversity (ED)
+
+ED counts distinct, relevant and nonredundant solution approaches explored during reasoning, rather than the number of messages or agents.
+
+![Exploration diversity](docs/figures/05_exploration_diversity.png)
+
+| Configuration | Library | Cafeteria | Mean |
+|---|---:|---:|---:|
+| Single | 1 | 2 | 1.5 |
+| Independent | 2 | 2 | 2.0 |
+| Round-robin | 3 | 2 | 2.5 |
+| DPR | 3 | 3 | 3.0 |
+
+DPR exhibits the highest preliminary mean exploration diversity. These descriptive results are based on two tasks with one run per configuration; no statistical superiority is established.
+
+### Evaluations in progress
+
+Correction Yield (CY), Refinement Gain (RG), iteration-level quality, governance ablation, reasoning-network analysis, fairness, scalability, robustness and computational efficiency remain under evaluation or validation. Preliminary correction and refinement assessments do not consistently favor DPR. They will be included in the complete evaluation rather than selectively omitted from final reporting.
+
+## Installation and usage
+
+Requires Python 3.10+ and valid Groq or OpenRouter credentials. Copy `.env.example` to `.env` and configure `GROQ_API_KEY` or `OPENROUTER_API_KEY` locally. Never commit credentials.
+
+```bash
+python server.py
+```
+
+Open `http://127.0.0.1:8765`. Compiled frontend assets are included. For frontend development, use Node 22.12+, `npm ci` and `npm run build`. The local server is not authenticated; do not expose it publicly.
+
+## Reproducing experiments
 
 ```bash
 python -m pip install -r evaluation/requirements.txt
-```
-
-Preview a small experiment (no API calls):
-
-```bash
-python -m evaluation.run --out results/pilot --cases library --budget 20
-```
-
-Run it explicitly with live providers:
-
-```bash
-python -m evaluation.run --out results/pilot --cases library --budget 20 --live
-python -m evaluation.report results/pilot --out results/pilot-report
-```
-
-Open `results/pilot-report/index.html` locally. Each trial uses a temporary isolated SQLite database. Raw JSON retains the transcript and audit. A completed output file is skipped on resume; use a new directory when changing models, benchmark or budget. The live flag can consume quota or credits. The budget is a maximum attempt count, not a matched token budget.
-
-| Experiment | Configuration |
-|---|---|
-| Baselines | `single`, `independent`, `round_robin`, `dpr` |
-| Ablations | `no_aging`, `no_quota`, `no_priority`, `generic_roles` |
-| Scaling | `--agents 2` through `--agents 5` intellectual opening roles |
-| Robustness | `--fault` injects one controlled provider failure |
-| Repetition | `--repeats N` |
-| Audit analysis | `python -m evaluation.report exported-audit.json --out results/audit` |
-
-The single baseline is one direct answer, not iterative human–AI dialogue. Independent multi-agent uses independent openings and synthesis. Round-robin rotates among eligible requests, not an unrestricted fixed-round debate. DPR uses the adaptive scheduler. The generic-role ablation removes role instructions but retains role IDs and scheduler logic. The harness pins one configured provider/model across roles; fallback behavior is not tested by that harness. Production routing remains unchanged.
-
-### Scientific metrics
-
-HR: incorrect or unsupported final atomic claims / all final atomic claims. HI: mean severity of those errors (1 minor, 2 moderate, 3 major; zero if no errors). CY: corrected introduced error episodes / introduced episodes. RG: final minus initial quality (0–10 rubric). ED: distinct relevant nonredundant approaches. Undefined denominators remain blank. The trace alone cannot establish scientific correctness.
-
-The report produces randomized review packets, a separate process-review file, a blank annotation template and a private condition key. Keep the key away from reviewers. Have independent reviewers score all atomic claims and error episodes using reference material, resolve discrepancies and fill `review_template.json` (set `review_complete` only when done). Re-run with `--reviews path/to/completed.json`. Initial multi-agent positions are evaluated as a set using the same rubric; process review cannot be fully blinded. See [evaluation protocol](docs/evaluation-protocol.md).
-
-```bash
-python -m evaluation.statistics results/pilot-report/metrics.csv --metric RG --baseline round_robin
-```
-
-This computes paired task-level mean differences and exploratory bootstrap intervals, not a definitive hypothesis test. Six locally authored pilot tasks are not a validated benchmark. Expand and freeze the dataset before formal evaluation.
-
-## Figure gallery
-
-The following figures use previously exported live audit counts, not simulated performance or a controlled comparison. Scientific metric figures are generated only when independent annotations exist.
-
-![Observed agent interaction](docs/figures/observed/interaction_matrix.png)
-
-![Observed request waiting](docs/figures/observed/waiting_trace.png)
-
-Every report figure is exported as SVG, vector PDF and 300 dpi PNG. Architecture and facilitator source files are Graphviz DOT. The figure generator includes individual trial points and sample counts. Missing metrics are omitted, not replaced with zero.
-
-## Repository map
-
-| Path | Responsibility |
-|---|---|
-| `inquiry.py` | Planning, independent positions, directed reasoning, synthesis |
-| `debate.py` | Structured validation, graph updates, request construction, convergence |
-| `governance.py` | Deterministic facilitator and speaking lease |
-| `scholarship.py` | Session lifecycle, model calls and audit export |
-| `providers.py` | Provider transport and errors |
-| `core.py`, `adaptive.py`, `evidence.py` | Storage, manuscript workflow and source provenance |
-| `frontend/`, `static/` | Research workspace and compiled assets |
-| `evaluation/` | Benchmark, live runner, metrics, figures, paired analysis |
-| `docs/figures/` | Editable diagrams and observed figure examples |
-| `tests/` | Unit and integration tests |
-
-## Verification and limitations
-
-Run `python -m unittest discover -s tests -p 'test_evaluation.py' -v` and similarly for `test_governance.py` and `test_inquiry.py`. Mock tests verify behavior, not model reasoning quality. Live comparative experiments, independent scoring and researcher studies remain to be conducted. Current role registry supports at most five intellectual opening roles plus synthesis; 7–10 agent scaling is not implemented. Formal objection logging can miss substantive questions. A completed session is not necessarily a scientifically adequate answer. Reported tokens/cost can be partial. No claim of improved reliability is made before evaluation.
-
-Further reading: [workspace manual](docs/workspace-manual.md), [governance policy](docs/governance-upgrade.md), [dashboard guide](docs/research-dashboard.md), [evaluation protocol](docs/evaluation-protocol.md).
-
-Open [observed audit report](docs/observed-report/index.html) for the included descriptive figure gallery. Raw private transcripts are not bundled. The report is generated from the earlier library-project audit, not a new experiment.
-
-## Revised pilot (rate-limit recovery)
-
-Use a NEW output directory: old pilot results used a one-shot single baseline and are not comparable. Copy your own `.env` locally; never share it. Run `python -m evaluation.run --out results/pilot_v2 --cases library --budget 30 --tpm 8000 --live`. Requests are serialized and conservatively paced across trials; set TPM/RPM to your actual provider limits. Waiting may take several minutes per trial. Checkpoints preserve job state and attempts; rerun the identical command to continue paused trials. Exhausted budgets require a new experiment directory. Checkpoint recovery does not guarantee exactly-once network execution after a crash. Provider/model is fixed across conditions; no automatic cross-provider substitution is intended. The single baseline now self-refines and synthesizes; equal maximum attempt budgets do not guarantee equal realized token usage. All openings and final synthesis are required for evaluation completion. Do not interpret partial trials as quality comparisons.
-
-Generate the report: `python -m evaluation.report results/pilot_v2 --out results/pilot_v2_report`. Review packets must be independently annotated before HR/HI/CY/RG/ED plots appear. `iteration_quality` accepts independently rated snapshots as objects with `iteration` and `quality` (0–10). Paired ablation intervals need at least two matched tasks. Quality/token plots require complete reported usage. Fault completion plots need clean and fault runs. Figures are PDF/SVG/300 dpi PNG. Current limits: five intellectual roles, one injected transport failure, six pilot cases, no human-study data, no dedicated claim network figure yet. Rate limiting is conservative estimation, not a guarantee of provider acceptance. Mock tests are not live evaluation. Do not launch the full benchmark until the new pilot is inspected.
-
-## V3: parallel research evaluation
-
-Copy your local `.env` into this directory (never commit or share it). Install `python -m pip install -r evaluation/requirements.txt`. The parallel runner uses isolated processes, a shared admission gate per provider, and matched case/repetition blocks on one provider/model. Defaults: two workers per provider, 13 successful contributions maximum, 30 attempts, 9000-character context target, 80% output reservation. These are a new evaluation profile; do not pool with V2. Limits are estimates, not guarantees; set provider TPM/RPM to authorized capacity. Daily limits still require waiting. No live performance validation was performed for this release.
-
-Run all six cases and eight modes once (48 trials, including 24 comparative and 24 additional ablations):
-
-```sh
 python -m evaluation.parallel --out results/research_v3 --live
 ```
 
-For three repetitions add `--repeats 3` (144 trials). Use the same command to resume; completed and exhausted trials are skipped. Failed or paused trials remain visible. Use the same case selection and provider order on resume. Do not run multiple schedulers against the same output or quota. A new profile requires a new directory. Provider/model IDs must match; provider-specific results are retained, and paired ablation estimates are stratified by provider/model. The provider may route the same model ID to different deployments. The scheduler cannot guarantee a speedup or overcome daily quotas.
+V3 runs six cases across eight modes once (48 trials). Defaults include two workers per provider, 13 successful contributions, 30 attempts, a 9,000-character context target and 80% output reservation. Live calls consume provider quota or credits. Daily quota restrictions can pause experiments.
 
-```sh
+Resume using the identical command and output directory; completed and exhausted trials are skipped. Preserve provider order and case selection. Do not run multiple schedulers against the same output or quota. Use a new directory for changed experimental profiles or repetitions. V2 and V3 results should not be pooled as identical experiments.
+
+Generate review packets:
+
+```bash
 python -m evaluation.report results/research_v3 --out results/review_v3
 ```
 
-Use `review_packets.json` for blinded initial/final review and `process_review.json` for error episodes and iteration scoring (not blinded). Reviewers should use the benchmark rubrics, score quality 0–10 consistently, enumerate all final atomic claims and all introduced errors, record whether each was corrected, and identify distinct relevant approaches. Copy `review_template.json` to `reviews.json` and fill it; mark `review_complete` only after independent assessment. For iteration scores assess the cumulative reasoning available at each contribution index, not isolated message fluency. Then:
+Reviewers assess final atomic claims, severity, introduced errors and corrections, initial/final quality and distinct approaches. Keep the private condition key separate from blinded review. Process review cannot be fully blinded. Complete `review_template.json` as `reviews.json` only after independent assessment.
 
-```sh
+```bash
 python -m evaluation.report results/research_v3 --out results/paper_v3 --reviews reviews.json
 ```
 
-Five figure families: `paper_comparison`, `paper_iterations`, `paper_correction`, `paper_ablation`, `paper_network_<case>`. PNG/SVG/PDF outputs. Missing annotations or insufficient paired tasks suppress corresponding figures. Networks show actual recorded links; protocol resolution is not factual correctness. Initial results are exploratory, not publication-ready evidence of superiority. Review the plots and completion coverage before publication.
+Reports export PNG, SVG and PDF figures where annotations and experimental coverage are sufficient. Missing measurements must not be replaced with fabricated values. Raw JSON and checkpoints are retained in `results/research_v3/`.
+
+## Repository structure
+
+| Path | Responsibility |
+|---|---|
+| `inquiry.py` | Planning, independent positions, directed reasoning and synthesis |
+| `debate.py` | Structured validation, graph updates, requests and convergence |
+| `governance.py` | Deterministic facilitator and speaking lease |
+| `scholarship.py` | Session lifecycle, model calls and audit |
+| `providers.py` | Provider transport and errors |
+| `core.py`, `adaptive.py`, `evidence.py` | Storage, manuscript workflows and evidence provenance |
+| `frontend/`, `static/` | Research workspace and compiled assets |
+| `evaluation/benchmark.json` | Exact benchmark prompts and rubrics |
+| `evaluation/` | Experimental runners, metrics, reporting and paired analysis |
+| `docs/` | Architecture, methodology and documentation |
+| `tests/` | Software verification |
+
+## Verification and limitations
+
+```bash
+python -m unittest discover -s tests -p 'test_evaluation.py' -v
+python -m unittest discover -s tests -p 'test_governance.py' -v
+python -m unittest discover -s tests -p 'test_inquiry.py' -v
+```
+
+Mock tests verify software behavior, not scientific correctness. The current role registry supports up to five intellectual opening roles plus synthesis. Formal objection logging can miss substantive questions; synthesis can omit useful contributions. Provider quotas and incomplete usage reporting constrain efficiency analysis. Independent annotations, additional benchmarks and repeated experiments are required before publication-level claims.
+
+Further reading: [workspace manual](docs/workspace-manual.md), [governance policy](docs/governance-upgrade.md), [dashboard guide](docs/research-dashboard.md), [evaluation protocol](docs/evaluation-protocol.md).
+
+**Automate some of the toil, not the judgment.**
