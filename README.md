@@ -141,7 +141,7 @@ The preliminary figures use N/A for mean severity when no errors are flagged (th
 
 ED counts distinct, relevant and nonredundant solution approaches explored during reasoning, rather than the number of messages or agents.
 
-![Exploration diversity](docs/figures/explorationdiversity.png)
+![Exploration diversity](docs/figures/explorationdiveristy.png)
 
 | Configuration | Library | Cafeteria | Mean |
 |---|---:|---:|---:|
