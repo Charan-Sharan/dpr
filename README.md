@@ -111,7 +111,7 @@ The current results cover eight completed comparative runs: Library and Cafeteri
 
 HR = 100 × flagged incorrect or unsupported final claims / assessed final claims.
 
-![Hallucination rate](docs/figures/hallucination_rate.png)
+![Hallucination rate](docs/figures/hallucinationrate.png)
 
 | Configuration | Library | Cafeteria | Mean |
 |---|---:|---:|---:|
@@ -126,7 +126,7 @@ DPR has the lowest preliminary mean flagged-claim rate. Zero flagged claims does
 
 HI measures the mean severity of flagged final claims, using weights 1 (minor), 2 (moderate) and 3 (major).
 
-![Hallucination impact](docs/figures/hallucination_impact.png)
+![Hallucination impact](docs/figures/hallucinationimpact.png)
 
 | Configuration | Library | Cafeteria |
 |---|---:|---:|
@@ -141,7 +141,7 @@ The preliminary figures use N/A for mean severity when no errors are flagged (th
 
 ED counts distinct, relevant and nonredundant solution approaches explored during reasoning, rather than the number of messages or agents.
 
-![Exploration diversity](docs/figures/exploration_diversity.png)
+![Exploration diversity](docs/figures/explorationdiversity.png)
 
 | Configuration | Library | Cafeteria | Mean |
 |---|---:|---:|---:|
