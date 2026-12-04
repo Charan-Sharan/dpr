@@ -1,0 +1,13 @@
+{
+  "context": 9000,
+  "contributions": 13,
+  "output_scale": 0.8,
+  "budget": 30,
+  "agents": 4,
+  "model": "openai/gpt-oss-120b",
+  "providers": [
+    "groq",
+    "openrouter"
+  ],
+  "benchmark_sha256": "8348aa497f821a9af678e70558a59914075cde3d9c70453f3c98f486d40e443d"
+}

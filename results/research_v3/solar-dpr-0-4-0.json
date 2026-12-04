@@ -1,0 +1,577 @@
+{
+  "case": "solar",
+  "mode": "dpr",
+  "repeat": 0,
+  "agents": 4,
+  "active_opening_roles": 4,
+  "budget": 30,
+  "fault": false,
+  "injected": false,
+  "wall_seconds": 0.37930270000651944,
+  "model": "openai/gpt-oss-120b",
+  "provider": "groq",
+  "session": {
+    "id": "d15fc6c172d2",
+    "schema": 2,
+    "protocol_version": 1,
+    "project_id": "default",
+    "prompt": "Evaluate whether sky-camera images improve 15-minute solar forecasts beyond recent power measurements. Define baseline, target, split and metrics.",
+    "objective": "Evaluate whether sky-camera images improve 15-minute solar forecasts beyond recent power measurements. Define baseline, target, split and metrics.",
+    "mode": "discuss",
+    "selection": null,
+    "source_ids": [],
+    "allow_all": false,
+    "at": 1796390564.0348809,
+    "status": "paused",
+    "revision": 0,
+    "tasks": [],
+    "turns": [],
+    "activity": [
+      {
+        "id": "6a4837faa6ab",
+        "seq": 1,
+        "at": 1796390564.0623739,
+        "kind": "session",
+        "message": "Session created"
+      },
+      {
+        "id": "410f42908b36",
+        "seq": 2,
+        "at": 1796390564.1243753,
+        "kind": "inquiry",
+        "message": "Planner selected roles and scope",
+        "route": "evaluation",
+        "roles": [
+          "domain_expert",
+          "skeptic",
+          "methodologist",
+          "evidence"
+        ],
+        "call_limit": 30
+      },
+      {
+        "id": "be361faebbb3",
+        "seq": 3,
+        "at": 1796390564.141019,
+        "kind": "inquiry_stage",
+        "message": "Independent positions"
+      },
+      {
+        "id": "1e619aa1616f",
+        "seq": 4,
+        "at": 1796390564.1636536,
+        "kind": "provider",
+        "message": "Calling groq / openai/gpt-oss-120b",
+        "purpose": "inquiry_initial",
+        "task_id": null,
+        "max_output_tokens": 1280,
+        "provider": "groq",
+        "model": "openai/gpt-oss-120b",
+        "execution_revision": 0,
+        "agent_id": "domain_expert",
+        "role": "domain_expert"
+      },
+      {
+        "id": "15790e73750d",
+        "seq": 5,
+        "at": 1796390564.1789813,
+        "kind": "provider",
+        "message": "Calling groq / openai/gpt-oss-120b",
+        "purpose": "inquiry_initial",
+        "task_id": null,
+        "max_output_tokens": 1280,
+        "provider": "groq",
+        "model": "openai/gpt-oss-120b",
+        "execution_revision": 0,
+        "agent_id": "skeptic",
+        "role": "skeptic"
+      },
+      {
+        "id": "64c7b116f38e",
+        "seq": 6,
+        "at": 1796390564.1943364,
+        "kind": "provider_error",
+        "message": "Provider cooldown exceeds five minutes; resume later",
+        "task_id": null,
+        "purpose": "inquiry_initial",
+        "provider": "groq",
+        "model": "openai/gpt-oss-120b",
+        "status": 429,
+        "failure_category": "rate_limit",
+        "duration_seconds": 0.019746000005397946,
+        "usage": null,
+        "attempt_id": "1e619aa1616f",
+        "agent_id": "domain_expert",
+        "role": "domain_expert"
+      },
+      {
+        "id": "98c88048e345",
+        "seq": 7,
+        "at": 1796390564.2104332,
+        "kind": "provider_error",
+        "message": "Provider cooldown exceeds five minutes; resume later",
+        "task_id": null,
+        "purpose": "inquiry_initial",
+        "provider": "groq",
+        "model": "openai/gpt-oss-120b",
+        "status": 429,
+        "failure_category": "rate_limit",
+        "duration_seconds": 0.020487200003117323,
+        "usage": null,
+        "attempt_id": "15790e73750d",
+        "agent_id": "skeptic",
+        "role": "skeptic"
+      },
+      {
+        "id": "4a372ed3dacc",
+        "seq": 8,
+        "at": 1796390564.228717,
+        "kind": "inquiry_warning",
+        "message": "Participant stage unavailable",
+        "agent_id": "domain_expert",
+        "stage": "initial",
+        "detail": "Inquiry initial pending. Provider cooldown exceeds five minutes; resume later"
+      },
+      {
+        "id": "032edabd2a3c",
+        "seq": 9,
+        "at": 1796390564.2472396,
+        "kind": "inquiry_warning",
+        "message": "Participant stage unavailable",
+        "agent_id": "skeptic",
+        "stage": "initial",
+        "detail": "Inquiry initial pending. Provider cooldown exceeds five minutes; resume later"
+      },
+      {
+        "id": "0cd0b9b3e143",
+        "seq": 10,
+        "at": 1796390564.2632189,
+        "kind": "inquiry_warning",
+        "message": "Participant stage unavailable",
+        "agent_id": "methodologist",
+        "stage": "initial",
+        "detail": "Inquiry initial pending. groq/openai/gpt-oss-120b: waiting for provider rate limit to reset"
+      },
+      {
+        "id": "4a7b135cccae",
+        "seq": 11,
+        "at": 1796390564.2778673,
+        "kind": "inquiry_warning",
+        "message": "Participant stage unavailable",
+        "agent_id": "evidence",
+        "stage": "initial",
+        "detail": "Inquiry initial pending. groq/openai/gpt-oss-120b: waiting for provider rate limit to reset"
+      },
+      {
+        "id": "83312783d9cd",
+        "seq": 12,
+        "at": 1796390564.2926598,
+        "kind": "inquiry",
+        "message": "Retrying an unavailable opening turn",
+        "agent_id": "domain_expert"
+      },
+      {
+        "id": "92d99ea45645",
+        "seq": 13,
+        "at": 1796390564.3143134,
+        "kind": "inquiry_warning",
+        "message": "Participant stage unavailable",
+        "agent_id": "domain_expert",
+        "stage": "initial",
+        "detail": "Inquiry initial pending. groq/openai/gpt-oss-120b: waiting for provider rate limit to reset"
+      },
+      {
+        "id": "cffb0580541b",
+        "seq": 14,
+        "at": 1796390564.3300045,
+        "kind": "inquiry",
+        "message": "Retrying an unavailable opening turn",
+        "agent_id": "skeptic"
+      },
+      {
+        "id": "5ddd058a6194",
+        "seq": 15,
+        "at": 1796390564.3530624,
+        "kind": "inquiry_warning",
+        "message": "Participant stage unavailable",
+        "agent_id": "skeptic",
+        "stage": "initial",
+        "detail": "Inquiry initial pending. groq/openai/gpt-oss-120b: waiting for provider rate limit to reset"
+      },
+      {
+        "id": "739adbb749d3",
+        "seq": 16,
+        "at": 1796390564.3689976,
+        "kind": "inquiry",
+        "message": "Retrying an unavailable opening turn",
+        "agent_id": "methodologist"
+      },
+      {
+        "id": "d0cd1d7916ee",
+        "seq": 17,
+        "at": 1796390564.3911197,
+        "kind": "inquiry_warning",
+        "message": "Participant stage unavailable",
+        "agent_id": "methodologist",
+        "stage": "initial",
+        "detail": "Inquiry initial pending. groq/openai/gpt-oss-120b: waiting for provider rate limit to reset"
+      },
+      {
+        "id": "051ee29774d8",
+        "seq": 18,
+        "at": 1796390564.4064016,
+        "kind": "inquiry",
+        "message": "Retrying an unavailable opening turn",
+        "agent_id": "evidence"
+      },
+      {
+        "id": "be6c9f178aee",
+        "seq": 19,
+        "at": 1796390564.4260333,
+        "kind": "inquiry_warning",
+        "message": "Participant stage unavailable",
+        "agent_id": "evidence",
+        "stage": "initial",
+        "detail": "Inquiry initial pending. groq/openai/gpt-oss-120b: waiting for provider rate limit to reset"
+      },
+      {
+        "id": "41689a3a76f4",
+        "seq": 20,
+        "at": 1796390564.4415722,
+        "kind": "error",
+        "message": "No participant could respond. Inquiry initial pending. groq/openai/gpt-oss-120b: waiting for provider rate limit to reset"
+      }
+    ],
+    "sequence": 20,
+    "panel": [
+      {
+        "id": "agent-1",
+        "perspective": "Agent 1",
+        "provider": "groq",
+        "model": "openai/gpt-oss-120b"
+      },
+      {
+        "id": "agent-2",
+        "perspective": "Agent 2",
+        "provider": "openrouter",
+        "model": "openai/gpt-oss-20b"
+      },
+      {
+        "id": "agent-3",
+        "perspective": "Agent 3",
+        "provider": "openrouter",
+        "model": "meta-llama/llama-3.3-70b-instruct"
+      }
+    ],
+    "memory_ids": [],
+    "queue": [],
+    "round": 1,
+    "calls": 2,
+    "contributions": 0,
+    "counts": {},
+    "last_spoke": {},
+    "initial": [],
+    "summary": "Paused: No participant could respond. Inquiry initial pending. groq/openai/gpt-oss-120b: waiting for provider rate limit to reset Use Continue pending work to retry from the saved checkpoint.",
+    "document_version": "7bc9b99cd4cb",
+    "policy": "adaptive",
+    "max_revisions": 2,
+    "timeout_seconds": 86400,
+    "call_limit": 30,
+    "agents": {
+      "planner": {
+        "name": "Planner",
+        "responsibilities": [
+          "Classify the request",
+          "Select roles, scope and budget",
+          "Replan after intervention"
+        ],
+        "instructions": "Choose the smallest useful discussion. Organize inquiry without deciding scientific truth.",
+        "tools": [
+          "route_request"
+        ],
+        "constraints": [
+          "Stay within the scholar's objective",
+          "No manuscript writes"
+        ],
+        "id": "planner",
+        "role": "planner",
+        "participation": "selected",
+        "expertise": "Classify the request",
+        "provider": "groq",
+        "model": "openai/gpt-oss-120b",
+        "enabled": true
+      },
+      "domain_expert": {
+        "name": "Domain Expert",
+        "responsibilities": [
+          "Explain concepts",
+          "Propose hypotheses and solutions",
+          "Defend or revise proposals"
+        ],
+        "instructions": "Adapt to the project's field. Distinguish established knowledge from hypotheses. Explain mechanisms and engage specific objections.",
+        "tools": [
+          "project_passages"
+        ],
+        "constraints": [
+          "Stay within the scholar's objective",
+          "No manuscript writes"
+        ],
+        "id": "domain_expert",
+        "role": "domain_expert",
+        "participation": "selected",
+        "expertise": "Explain concepts",
+        "provider": "groq",
+        "model": "openai/gpt-oss-120b",
+        "enabled": true
+      },
+      "skeptic": {
+        "name": "Skeptic",
+        "responsibilities": [
+          "Test assumptions, novelty, and logic",
+          "Identify concrete failure cases",
+          "Reassess objections"
+        ],
+        "instructions": "Challenge a specific claim, hidden assumption or failure case. Say what would resolve the objection, and withdraw it when addressed.",
+        "tools": [
+          "project_passages"
+        ],
+        "constraints": [
+          "Stay within the scholar's objective",
+          "No manuscript writes"
+        ],
+        "id": "skeptic",
+        "role": "skeptic",
+        "participation": "selected",
+        "expertise": "Test assumptions, novelty, and logic",
+        "provider": "groq",
+        "model": "openai/gpt-oss-120b",
+        "enabled": true
+      },
+      "methodologist": {
+        "name": "Methodologist",
+        "responsibilities": [
+          "Assess feasibility and experimental design",
+          "Recommend baselines, datasets and metrics",
+          "Check confounding and causal inference"
+        ],
+        "instructions": "Distinguish observation from inference. Explain what the design can establish and what comparison could test it.",
+        "tools": [
+          "project_passages"
+        ],
+        "constraints": [
+          "Stay within the scholar's objective",
+          "No manuscript writes"
+        ],
+        "id": "methodologist",
+        "role": "methodologist",
+        "participation": "selected",
+        "expertise": "Assess feasibility and experimental design",
+        "provider": "groq",
+        "model": "openai/gpt-oss-120b",
+        "enabled": true
+      },
+      "evidence": {
+        "name": "Evidence Specialist",
+        "responsibilities": [
+          "Inspect project passages",
+          "Challenge unsupported factual claims",
+          "Locate missing evidence"
+        ],
+        "instructions": "Separate what authors explicitly report from a defensible interpretation and a hypothesis. Use only supplied passage IDs and flag missing support.",
+        "tools": [
+          "project_passages"
+        ],
+        "constraints": [
+          "Stay within the scholar's objective",
+          "No manuscript writes"
+        ],
+        "id": "evidence",
+        "role": "evidence",
+        "participation": "selected",
+        "expertise": "Inspect project passages",
+        "provider": "groq",
+        "model": "openai/gpt-oss-120b",
+        "enabled": true
+      },
+      "alternative": {
+        "name": "Alternative Perspective",
+        "responsibilities": [
+          "Suggest competing approaches or explanations",
+          "Identify trade-offs and simpler designs"
+        ],
+        "instructions": "Offer an alternative that changes a meaningful assumption, design choice, or interpretation. Explain its trade-off.",
+        "tools": [
+          "project_passages"
+        ],
+        "constraints": [
+          "Stay within the scholar's objective",
+          "No manuscript writes"
+        ],
+        "id": "alternative",
+        "role": "alternative",
+        "participation": "available",
+        "expertise": "Suggest competing approaches or explanations",
+        "provider": "groq",
+        "model": "openai/gpt-oss-120b",
+        "enabled": true
+      },
+      "synthesis": {
+        "name": "Synthesizer",
+        "responsibilities": [
+          "Explain how positions changed",
+          "Preserve unresolved disagreement",
+          "Suggest next investigations"
+        ],
+        "instructions": "Represent the discussion faithfully. Attribute positions and distinguish working agreement from proof. Do not silently resolve objections.",
+        "tools": [
+          "project_passages"
+        ],
+        "constraints": [
+          "Stay within the scholar's objective",
+          "No manuscript writes"
+        ],
+        "id": "synthesis",
+        "role": "synthesis",
+        "participation": "selected",
+        "expertise": "Explain how positions changed",
+        "provider": "groq",
+        "model": "openai/gpt-oss-120b",
+        "enabled": true
+      },
+      "documentation": {
+        "name": "Documentation Specialist",
+        "responsibilities": [
+          "Scope manuscript proposals",
+          "Preserve meaning and connect discussion to documents"
+        ],
+        "instructions": "Prepare narrowly scoped proposals using the manuscript workflow. Leave acceptance to the scholar.",
+        "tools": [
+          "scoped_proposal"
+        ],
+        "constraints": [
+          "Stay within the scholar's objective",
+          "No manuscript writes"
+        ],
+        "id": "documentation",
+        "role": "documentation",
+        "participation": "available",
+        "expertise": "Scope manuscript proposals",
+        "provider": "groq",
+        "model": "openai/gpt-oss-120b",
+        "enabled": true
+      }
+    },
+    "contribution_limit": 13,
+    "retry_limit": 2,
+    "repeat_limit": 2,
+    "context_limit": 9000,
+    "excluded_agents": [],
+    "reasoning": {
+      "claims": {},
+      "objections": {},
+      "alternatives": {},
+      "decisions": {},
+      "edges": []
+    },
+    "inquiry": {
+      "invited": [],
+      "evaluation": {
+        "mode": "dpr",
+        "roles": [
+          "domain_expert",
+          "skeptic",
+          "methodologist",
+          "evidence"
+        ],
+        "configured_agents": 4,
+        "dpr": true
+      },
+      "plan": {
+        "route": "evaluation",
+        "roles": [
+          "domain_expert",
+          "skeptic",
+          "methodologist",
+          "evidence"
+        ],
+        "max_attempts": 30,
+        "debate": true
+      },
+      "context": {
+        "objective": "Evaluate whether sky-camera images improve 15-minute solar forecasts beyond recent power measurements. Define baseline, target, split and metrics.",
+        "document": {
+          "id": "7bc9b99cd4cb",
+          "title": "Untitled document",
+          "sections": []
+        },
+        "shared_discussion": [],
+        "memory": [],
+        "sources": [],
+        "turns": [],
+        "researcher_turns": [],
+        "prior_round_summary": "",
+        "reasoning_constraints": [
+          "Use the scholar's scope. Clearly distinguish findings, interpretations and hypotheses.",
+          "Use passage IDs only when supplied. State missing evidence without blocking a useful exploratory response.",
+          "Do not treat an agent's position or the researcher discussion as source evidence."
+        ],
+        "project_name": ""
+      },
+      "failures": {
+        "domain_expert:initial": "Inquiry initial pending. groq/openai/gpt-oss-120b: waiting for provider rate limit to reset",
+        "skeptic:initial": "Inquiry initial pending. groq/openai/gpt-oss-120b: waiting for provider rate limit to reset",
+        "methodologist:initial": "Inquiry initial pending. groq/openai/gpt-oss-120b: waiting for provider rate limit to reset",
+        "evidence:initial": "Inquiry initial pending. groq/openai/gpt-oss-120b: waiting for provider rate limit to reset"
+      },
+      "attempted": [],
+      "source_only": false,
+      "initial_offset": 0,
+      "repeat_limit": 2,
+      "round_number": 1,
+      "stage": "independent_positions"
+    },
+    "context_session_id": null,
+    "shared_context": [],
+    "first_peer": 0,
+    "evaluation": {
+      "mode": "dpr",
+      "roles": [
+        "domain_expert",
+        "skeptic",
+        "methodologist",
+        "evidence"
+      ],
+      "configured_agents": 4,
+      "dpr": true
+    },
+    "evaluation_output_scale": 0.8,
+    "window_started_at": 1796390564.0892556,
+    "phase": "independent_positions",
+    "cooldowns": {
+      "groq/openai/gpt-oss-120b": 1796391292.1249614
+    },
+    "metrics": {
+      "attempts": 2,
+      "failures": 2,
+      "provider_seconds": 0.04023320000851527,
+      "reported_input_tokens": null,
+      "reported_output_tokens": null,
+      "reported_cost": null,
+      "calls_with_reported_usage": 0
+    }
+  },
+  "benchmark_sha256": "8348aa497f821a9af678e70558a59914075cde3d9c70453f3c98f486d40e443d",
+  "profile": {
+    "context": 9000,
+    "contributions": 13,
+    "output_scale": 0.8,
+    "budget": 30,
+    "agents": 4,
+    "model": "openai/gpt-oss-120b",
+    "providers": [
+      "groq",
+      "openrouter"
+    ],
+    "benchmark_sha256": "8348aa497f821a9af678e70558a59914075cde3d9c70453f3c98f486d40e443d"
+  }
+}

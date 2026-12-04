@@ -1,0 +1,66 @@
+<!doctype html>
+<meta charset="utf-8">
+<pre id="result">RUNNING</pre>
+<iframe src="/" style="width: 1320px; height: 850px"></iframe>
+<script>
+  const frame = document.querySelector('iframe')
+  const result = document.querySelector('#result')
+  const pause = () => new Promise((resolve) => setTimeout(resolve, 90))
+  async function until(label, condition) {
+    for (let attempt = 0; attempt < 160; attempt++) {
+      const value = await condition()
+      if (value) return value
+      await pause()
+    }
+    throw new Error(label)
+  }
+  const check = (condition, message) => { if (!condition) throw new Error(message) }
+  frame.addEventListener('load', async () => {
+    try {
+      const w = frame.contentWindow
+      const d = w.document
+      const navigate = (text) => Array.from(d.querySelectorAll('.workspace-navigation button'))
+        .find((button) => button.textContent.trim() === text).click()
+      const readState = () => w.fetch('/api/state?project=default').then((response) => response.json())
+      await until('Workspace did not boot', () => d.querySelector('#paper .markdown-block'))
+      navigate('Overview')
+      await until('Overview did not show persistent document title', () => d.querySelector('.workspace-page')?.textContent.includes('Pilot'))
+      navigate('Inquiry')
+      const passage = d.querySelector('#paper .markdown-block p')
+      check(!d.querySelector('.paper-scroll').hidden, 'Manuscript should be visible beside inquiry')
+      const range = d.createRange()
+      range.selectNodeContents(passage)
+      w.getSelection().removeAllRanges()
+      w.getSelection().addRange(range)
+      passage.dispatchEvent(new w.MouseEvent('mouseup', { bubbles: true }))
+      await until('Passage was not attached', () => !d.querySelector('#selectionContext').hidden)
+      const original = await readState()
+      d.querySelector('#prompt').value = 'Discuss whether this paragraph makes an unsupported scientific claim.'
+      d.querySelector('#run').click()
+      const finished = await until('Scoped inquiry did not complete', async () => {
+        const state = await readState()
+        return state.scholarship.sessions.find((job) => job.mode === 'discuss' && job.status === 'completed') && state
+      })
+      const job = finished.scholarship.sessions.find((entry) => entry.mode === 'discuss')
+      check(job.selection.text === 'The method reliably improves outcomes.', 'Wrong passage persisted')
+      check(job.selection.version_id === original.paper.id && finished.paper.id === original.paper.id, 'Inquiry changed manuscript version')
+      check(job.turns.length > 3, 'Fixture did not reach a peer discussion')
+      await until('Live discussion never displayed all saved turns', () => d.querySelectorAll('[id^="chat-turn-"]').length === job.turns.length)
+      const renderedIds = Array.from(d.querySelectorAll('[id^="chat-turn-"]'), (node) => node.id)
+      check(new Set(renderedIds).size === job.turns.length, 'Duplicate conversation turn')
+      navigate('Reasoning Map')
+      await until('Reasoning map did not load the saved graph', () => d.querySelector('.reasoning-nodes button'))
+      const filter = Array.from(d.querySelectorAll('.workspace-page select')).find((entry) => entry.options[1]?.text === 'Open objections')
+      check(filter, 'No objection filter')
+      filter.value = 'Open objections'
+      filter.dispatchEvent(new w.Event('change', { bubbles: true }))
+      await until('Objection cannot be inspected', () => d.querySelector('.reasoning-node-detail')?.textContent.includes('The assumption is untested.'))
+      const originalTurn = Array.from(d.querySelectorAll('.reasoning-node-detail button')).find((button) => button.textContent === 'Open in discussion')
+      originalTurn.click()
+      await until('Original contribution was not opened', () => d.querySelector('.chat-scroll'))
+      result.textContent = 'PASS: persistent project overview, scoped inquiry beside manuscript, live turns and reasoning map'
+    } catch (error) {
+      result.textContent = 'FAIL: ' + error.message
+    }
+  })
+</script>
